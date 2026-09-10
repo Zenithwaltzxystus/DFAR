@@ -106,13 +106,14 @@ REQUIRED_FIELDS = {"think", "action", "arguments", "answer"}
 
 
 def _is_valid_region(region):
-    """region 允许 list/tuple 长度为4，元素可 int/float。"""
+    """Validate a normalized non-empty box [x1, y1, x2, y2]."""
     if not isinstance(region, (list, tuple)) or len(region) != 4:
         return False
-    for x in region:
-        if not isinstance(x, (int, float)):
+    for value in region:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
-    return True
+    x1, y1, x2, y2 = (float(value) for value in region)
+    return 0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0
 
 
 def is_valid_step_json(obj):

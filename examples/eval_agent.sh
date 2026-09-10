@@ -81,17 +81,12 @@ fi
 
 # Evaluation dataset
 # You can override this by setting EVAL_DATA environment variable
-EVAL_DATA=${EVAL_DATA:-DFAR/data/slidevqa_train.parquet}
+EVAL_DATA=${EVAL_DATA:-DFAR/data/slidevqa.parquet}
 # Search engine URL
 #SEARCH_URL=${SEARCH_URL:-"http://0.0.0.0:8001/search"}
 SEARCH_URL=${SEARCH_URL:-"http://0.0.0.0:8001/search_limited"}
 # Maximum tool calling turns
-MAX_TURNS=${MAX_TURNS:-16}
-
-# Reward Model Configuration
-USE_LOCAL_RM=${USE_LOCAL_RM:-true}
-LOCAL_RM_PATH=${LOCAL_RM_PATH:-"DFAR/models/Skywork-Reward-V2-Llama-3.2-3B"}
-LOCAL_RM_DEVICE=${LOCAL_RM_DEVICE:-"cpu"}
+MAX_TURNS=${MAX_TURNS:-12}
 
 # API Model Configuration (optional)
 USE_API=${USE_API:-false}
@@ -154,8 +149,6 @@ echo "Max Turns: $MAX_TURNS"
 echo "Max Samples: ${MAX_SAMPLES:-All}"
 echo "GPUs: $n_gpus"
 echo "Agent Workers per GPU: $N_AGENT"
-echo "Reward Model: $LOCAL_RM_PATH"
-echo "Reward Model Device: $LOCAL_RM_DEVICE"
 echo "=========================================="
 echo ""
 
@@ -171,9 +164,6 @@ if [ "$EVAL_MODE" = "full" ]; then
         --max_prompt_length 38400 \
         --max_response_length 2048 \
         --search_url \"$SEARCH_URL\" \
-        --use_local_rm $USE_LOCAL_RM \
-        --local_rm_path \"$LOCAL_RM_PATH\" \
-        --local_rm_device \"$LOCAL_RM_DEVICE\" \
         --gpu_memory_utilization $GPU_MEMORY_UTILIZATION \
         --n_gpus $n_gpus \
         --n_agent $N_AGENT \
@@ -209,9 +199,7 @@ else
         --model_path \"$MODEL_PATH\" \
         --eval_data \"$EVAL_DATA\" \
         --output_dir \"$OUTPUT_DIR\" \
-        --batch_size $BATCH_SIZE \
-        --local_rm_path \"$LOCAL_RM_PATH\" \
-        --local_rm_device \"$LOCAL_RM_DEVICE\""
+        --batch_size $BATCH_SIZE"
 fi
 
 # Add max_samples if specified

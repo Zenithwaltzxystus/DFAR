@@ -173,7 +173,7 @@ from fastapi import FastAPI, Query, HTTPException
 from pydantic import BaseModel
 import uvicorn
 from typing import List, Dict, Any
-from search_limited import SearchEngineLimited
+from search_slidevqa import SearchEngineLimited
 import os
 
 dataset_dir = './search_engine/corpus_slidevqa'

@@ -90,7 +90,7 @@ Rules:
 """
 
 # all_examples = [example for example in all_examples if example['query'] not in sft_questions]
-def convert_dataset(USER_PROMPT,file_list,file_source_list,output_name):
+def convert_dataset(USER_PROMPT, file_list, file_source_list, output_name):
     all_examples = []
     for file_name, source_type in zip(file_list, file_source_list):
         with open(file_name, "r") as f:
@@ -215,30 +215,22 @@ def convert_dataset(USER_PROMPT,file_list,file_source_list,output_name):
 
     test_dataset = dataset.map(function=make_map_fn_test('test'), with_indices=True, num_proc=8)
 
-    test_dataset.to_parquet(f'./data/{output_name}.parquet')
+    output_path = str(output_name)
+    if not output_path.endswith('.parquet'):
+        output_path = f'./data/{output_path}.parquet'
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    test_dataset.to_parquet(output_path)
 
 
 if __name__ == '__main__':
-    #转换 MMLongDoc 数据集
-    # convert_dataset(
-    #     USER_PROMPT,
-    #     ['./data/MMLongDoc.json'],
-    #     ['mmlongdoc'],
-    #     'mmlongdoc'
-    # )
-    
-    # #转换 vidoseek 数据集
-    # convert_dataset(
-    #     USER_PROMPT,
-    #     ['./data/vidoseek.json'],
-    #     ['vidoseek'],
-    #     'vidoseek'
-    # )
-
-    #转换 slidevqa 数据集
+    parser = argparse.ArgumentParser(description="Convert a unified DFAR JSON file to Parquet.")
+    parser.add_argument("--input", default="./data/slidevqa_refined.json")
+    parser.add_argument("--source", default="slidevqa")
+    parser.add_argument("--output", default="slidevqa")
+    args = parser.parse_args()
     convert_dataset(
         USER_PROMPT,
-        ['./data/slidevqa_refined.json'],
-        ['slidevqa'],
-        'slidevqa'
+        [args.input],
+        [args.source],
+        args.output,
     )

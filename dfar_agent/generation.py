@@ -131,11 +131,26 @@ class GenerationConfig:
     num_gpus: int
     n_agent: int = 1  # Number of agent workers per GPU, total workers = num_gpus * n_agent
     search_url: str = None
-    ocr_api_url: str = "http://10.127.29.34:8080/layout-parsing"  # PaddleOCR API URL
+    ocr_api_url: str = "http://127.0.0.1:8080/layout-parsing"  # PaddleOCR API URL
     max_model_len: int = 32768  # Qwen2.5-VL supports 32K context
     image_pad_id: int = 151655
     endoftext_id: int = 151643
     first_turn_top_k: int = 5
+
+
+def _page_ids_from_search_results(results: List[Dict[str, Any]]) -> List[str]:
+    """Return a de-duplicated page ranking from search API results."""
+    page_ids = []
+    seen = set()
+    for item in results or []:
+        image_path = item.get("image_file") if isinstance(item, dict) else None
+        if not image_path:
+            continue
+        page_id = os.path.splitext(os.path.basename(image_path.rstrip("/")))[0]
+        if page_id not in seen:
+            seen.add(page_id)
+            page_ids.append(page_id)
+    return page_ids
 
 
 class LLMGenerationManager:
@@ -187,65 +202,44 @@ class LLMGenerationManager:
         )
 
         def extract_json_response(text):
-            """Extract and validate JSON response format.
-            
-            处理特殊情况：
-            1. 模型可能输出 <think>...</think> 标签包裹的内容
-            2. 可能有多个 JSON 对象，需要找到第一个有效的
-            """
-            import re as re_module
-            VALID_ACTIONS = {'search', 'crop', 'ocr', 'answer'}
-            
-            # 首先尝试移除 <think>...</think> 标签内的内容
-            # 因为 Qwen3-VL-Thinking 模型可能会在 <think> 标签内输出无效的 JSON
-            text_without_think = re_module.sub(r'<think>.*?</think>', '', text, flags=re_module.DOTALL)
-            
-            # 如果移除后还有内容，优先解析移除后的内容
-            texts_to_try = [text_without_think, text] if text_without_think.strip() else [text]
-            
-            for try_text in texts_to_try:
-                # 找到所有可能的 JSON 对象起始位置
-                start_positions = [i for i, c in enumerate(try_text) if c == '{']
-                
-                for start_idx in start_positions:
-                    try:
-                        # 使用括号匹配找到对应的 }
-                        brace_count = 0
-                        end_idx = -1
-                        for i in range(start_idx, len(try_text)):
-                            if try_text[i] == '{':
-                                brace_count += 1
-                            elif try_text[i] == '}':
-                                brace_count -= 1
-                                if brace_count == 0:
-                                    end_idx = i
-                                    break
-                        
-                        if end_idx == -1:
-                            continue
-                        
-                        json_str = try_text[start_idx:end_idx + 1]
-                        parsed = json.loads(json_str)
-                        
-                        # 验证必需字段: think, action, arguments, answer
-                        required_fields = ['think', 'action', 'arguments', 'answer']
-                        if not all(key in parsed for key in required_fields):
-                            continue
-                        
-                        # 验证 action 字段值
-                        action = parsed.get('action', '')
-                        if action not in VALID_ACTIONS:
-                            continue
-                        
-                        # 验证 arguments 字段类型
-                        if not isinstance(parsed.get('arguments'), dict):
-                            continue
-                        
-                        return json_str
-                    except (json.JSONDecodeError, ValueError, TypeError):
-                        continue
-            
-            return None
+            """Accept only one fully valid JSON decision, as required by Eq. (4)."""
+            candidate = text.strip()
+            try:
+                parsed = json.loads(candidate)
+            except (json.JSONDecodeError, ValueError, TypeError):
+                return None
+
+            required_fields = {'think', 'action', 'arguments', 'answer'}
+            if not isinstance(parsed, dict) or not required_fields.issubset(parsed):
+                return None
+            if not isinstance(parsed.get('think'), str) or not isinstance(parsed.get('arguments'), dict):
+                return None
+
+            action = parsed.get('action')
+            arguments = parsed['arguments']
+            answer = parsed.get('answer')
+            if action == 'search':
+                if not isinstance(arguments.get('query'), str) or not arguments['query'].strip() or answer is not None:
+                    return None
+            elif action in {'crop', 'ocr'}:
+                image_id = arguments.get('image_id')
+                region = arguments.get('region')
+                valid_region = (
+                    isinstance(region, list)
+                    and len(region) == 4
+                    and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in region)
+                    and 0 <= region[0] < region[2] <= 1
+                    and 0 <= region[1] < region[3] <= 1
+                )
+                if not isinstance(image_id, str) or not image_id.strip() or not valid_region or answer is not None:
+                    return None
+            elif action == 'answer':
+                if answer is None:
+                    return None
+            else:
+                return None
+
+            return candidate
 
         processed_responses = []
         for resp in responses_str:
@@ -353,7 +347,7 @@ class LLMGenerationManager:
                         print(f"  [OCR EXECUTION DEBUG] Cropped image size: {cropped_image.size}")
                         
                         ocr_result = call_ocr_api(self.config.ocr_api_url, img_bytes)
-                        
+
                         #打印 PaddleOCR 引擎返回的完整内容
                         print(f"\n  [OCR EXECUTION DEBUG] === PaddleOCR Engine Response ===")
                         print(f"  [OCR EXECUTION DEBUG] Result length: {len(ocr_result)} characters")
@@ -372,12 +366,20 @@ class LLMGenerationManager:
                             ocr_success = False
                         elif ocr_result == "No text detected in the image.":
                             print(f"  [OCR EXECUTION DEBUG] ⚠️ OCR detected no text in the cropped region")
-                            ocr_success = True  # 这不是错误，只是没有文本
+                            ocr_success = False
                         elif ocr_result == "No text content extracted from the image.":
                             print(f"  [OCR EXECUTION DEBUG] ⚠️ OCR found blocks but no text content")
-                            ocr_success = True
+                            ocr_success = False
                         else:
                             print(f"  [OCR EXECUTION DEBUG] ✓ OCR successfully extracted text content")
+
+                        if ocr_success:
+                            if not hasattr(self, '_perception_evidence'):
+                                self._perception_evidence = [[] for _ in range(len(self.retrievaled_images))]
+                            self._perception_evidence[idx].append({
+                                'type': 'ocr',
+                                'text': ocr_result,
+                            })
                         
                         # 构建返回给模型的文本（不包含图片）
                         obs_str = f'\n<|im_start|>user\nocr_result_from_image_{image_id:02d}:\n{ocr_result}\n<|im_end|>\n<|im_start|>assistant\n'
@@ -447,6 +449,12 @@ class LLMGenerationManager:
                         
                         # 执行裁剪
                         input_images_list = [raw_images_crop.crop((crop_area[0], crop_area[1], crop_area[2], crop_area[3]))]
+                        if not hasattr(self, '_perception_evidence'):
+                            self._perception_evidence = [[] for _ in range(len(self.retrievaled_images))]
+                        self._perception_evidence[idx].append({
+                            'type': 'crop',
+                            'image': input_images_list[0].copy(),
+                        })
                         raw_images_list = [process_image(image, 128*28*28, 64*28*28) for image in input_images_list]
                         
                         multi_modal_data.append({'image': raw_images_list})
@@ -1176,7 +1184,6 @@ class LLMGenerationManager:
         # rollings_multimodal_data = gen_batch.non_tensor_batch.get('multi_modal_inputs', None)
         # rollings_multimodal_data = gen_batch.non_tensor_batch['multi_modal_inputs']
         # rollings_multimodal_data = None
-        raw_prompt_ids = rollings.non_tensor_batch['raw_prompt_ids']
         # 每个样本的检索图像列表
         self.retrievaled_images = [[] for _ in range(gen_batch.batch['input_ids'].shape[0])]
         # 每个样本的图片ID计数器，从1开始
@@ -1185,10 +1192,12 @@ class LLMGenerationManager:
         self._samples_found_reference = set()
         # 每个样本的连续搜索次数计数器
         self._search_counters = [0 for _ in range(gen_batch.batch['input_ids'].shape[0])]
-        # 每个样本最近一次的 search query（用于 reminder）
-        self._last_search_queries = ['' for _ in range(gen_batch.batch['input_ids'].shape[0])]
-        # 搜索次数阈值，超过此值后强制模型回答
-        MAX_SEARCH_BEFORE_FORCE_ANSWER = 15
+        # Successful local observations used by R_use in Eq. (5).
+        self._perception_evidence = [[] for _ in range(gen_batch.batch['input_ids'].shape[0])]
+        # Per-search ranked page lists used by the trajectory-level max nDCG reward.
+        self._search_rankings = [[] for _ in range(gen_batch.batch['input_ids'].shape[0])]
+        # Per-decision validator outcomes used by R_fmt in Eq. (4).
+        self._validator_results = [[] for _ in range(gen_batch.batch['input_ids'].shape[0])]
         
         # === 验证阶段统计信息收集 ===
         batch_size = gen_batch.batch['input_ids'].shape[0]
@@ -1261,7 +1270,7 @@ class LLMGenerationManager:
                                         json={
                                             "queries": batch_queries,
                                             "file_hashes": batch_file_hashes,
-                                            "top_k": 10
+                                            "top_k": self.config.first_turn_top_k
                                         },
                                         timeout=30
                                     )
@@ -1283,7 +1292,14 @@ class LLMGenerationManager:
                         next_obs = ['' for _ in range(len(active_mask))]
                         for local_idx, sample_idx in enumerate(search_sample_indices):
                             results = search_results[local_idx] if local_idx < len(search_results) else []
-                            next_obs[sample_idx] = results[:5] if isinstance(results, list) else []
+                            ranking = _page_ids_from_search_results(results[:self.config.first_turn_top_k])
+                            if ranking:
+                                self._search_rankings[sample_idx].append(ranking)
+                            next_obs[sample_idx] = (
+                                results[:self.config.first_turn_top_k]
+                                if isinstance(results, list)
+                                else []
+                            )
 
                         next_obs_ids, next_obs_str, next_obs_multi_modal_data, next_obs_multi_modal_inputs = self._process_next_obs(
                             next_obs,
@@ -1356,6 +1372,9 @@ class LLMGenerationManager:
             gen_output = self._generate_with_gpu_padding(rollings_active)
 
             meta_info = gen_output.meta_info   
+            raw_responses_str = self.tokenizer.batch_decode(
+                gen_output.batch['responses'], skip_special_tokens=True
+            )
             # 后处理：提取 <think>, <search>, <answer>, <tools_call> 标签内容         
             responses_ids, responses_str = self._postprocess_responses(gen_output.batch['responses'])
 
@@ -1373,7 +1392,8 @@ class LLMGenerationManager:
             # === 更新验证阶段统计信息 ===
             # 将活跃样本的 action 映射回原始索引
             active_indices = torch.where(active_mask)[0].tolist()
-            for local_idx, (act, content) in enumerate(zip(cur_actions_debug, contents_debug)):
+            raw_actions, _ = self.postprocess_predictions(raw_responses_str)
+            for local_idx, act in enumerate(raw_actions):
                 if local_idx < len(active_indices):
                     original_idx = active_indices[local_idx]
                     # 更新交互轮数
@@ -1531,76 +1551,13 @@ class LLMGenerationManager:
 
             # print(responses_str[0])
             
-            # === 第一轮强制搜索：如果模型没有输出有效动作，自动用问题作为搜索 query ===
-            if step == 0:
-                # 检查是否有任何样本没有有效动作
-                has_none = any(act is None for act in cur_actions_debug)
-                if has_none:
-                    # print(f"\n[AUTO SEARCH] Step 1: Some samples didn't output valid action, forcing search with question...")
-                    # 从 extra_info 中获取问题作为搜索 query
-                    forced_responses_str = []
-                    for idx in range(len(responses_str)):
-                        # 只对 None 动作的样本强制搜索
-                        if cur_actions_debug[idx] is None:
-                            if 'extra_info' in rollings.non_tensor_batch and idx < len(rollings.non_tensor_batch['extra_info']):
-                                extra_info = rollings.non_tensor_batch['extra_info'][idx]
-                                if extra_info and isinstance(extra_info, dict):
-                                    question = extra_info.get('question', '')
-                                    if question:
-                                        # 构造强制搜索的响应 - 使用新的 JSON 格式
-                                        # 转义问题中的双引号
-                                        escaped_question = question.replace('\\', '\\\\').replace('"', '\\"')
-                                        forced_response = f'{{"think": "I need to search for relevant information to answer this question.", "action": "search", "arguments": {{"query": "{escaped_question}"}}, "answer": null}}' + self.tokenizer.eos_token
-                                        forced_responses_str.append(forced_response)
-                                        # print(f"  [AUTO SEARCH] Sample {idx}: Forcing search for '{question[:80]}...'")
-                                        continue
-                            # 如果没有问题信息，保持原样
-                            forced_responses_str.append(responses_str[idx])
-                        else:
-                            # 有效动作的样本保持原样
-                            forced_responses_str.append(responses_str[idx])
-                    
-                    responses_str = forced_responses_str
-                    responses_ids = self._batch_tokenize(responses_str)
-            # === END 第一轮强制搜索 ===
-            
-            # === 搜索次数限制：更新计数器并在超过阈值时强制回答 ===
-            # 更新搜索计数器
+            # Track search actions for diagnostics.
             for idx, act in enumerate(cur_actions_debug):
                 if act == 'search':
                     self._search_counters[idx] += 1
                 elif act == 'answer':
                     # 回答后重置计数器
                     self._search_counters[idx] = 0
-            
-            # 检查是否有样本超过搜索次数限制
-            forced_answer_responses_str = list(responses_str)  # 创建副本
-            has_forced_answer = False
-            for idx in range(len(responses_str)):
-                if self._search_counters[idx] >= MAX_SEARCH_BEFORE_FORCE_ANSWER and cur_actions_debug[idx] == 'search':
-                    # 超过搜索次数限制，强制回答
-                    # print(f"\n[FORCE ANSWER] Sample {idx} has searched {self._search_counters[idx]} times, forcing answer...")
-                    
-                    # 获取问题信息
-                    question = ""
-                    if 'extra_info' in rollings.non_tensor_batch and idx < len(rollings.non_tensor_batch['extra_info']):
-                        extra_info = rollings.non_tensor_batch['extra_info'][idx]
-                        if extra_info and isinstance(extra_info, dict):
-                            question = extra_info.get('question', '')
-                    
-                    # 构造强制回答的响应 - 使用新的 JSON 格式
-                    # 告诉模型必须基于已有信息回答
-                    forced_answer = f'{{"think": "I have searched {self._search_counters[idx]} times and must now provide my best answer based on the information gathered.", "action": "answer", "arguments": {{}}, "answer": "Based on the retrieved images, I could not find the specific information requested. Please provide more context or try a different query."}}' + self.tokenizer.eos_token
-                    forced_answer_responses_str[idx] = forced_answer
-                    has_forced_answer = True
-                    # print(f"  [FORCE ANSWER] Sample {idx}: Forcing answer due to search limit")
-            
-            if has_forced_answer:
-                responses_str = forced_answer_responses_str
-                responses_ids = self._batch_tokenize(responses_str)
-                # 重新解析动作
-                cur_actions_debug, contents_debug = self.postprocess_predictions(responses_str)
-            # === END 搜索次数限制 ===
             
             responses_ids, responses_str = self.tensor_fn._example_level_pad(responses_ids, responses_str, active_mask)
             # Execute in environment and process observations
@@ -1707,7 +1664,10 @@ class LLMGenerationManager:
 
 
 
-        # final LLM rollout # 如果还有活跃样本，再做一次最终生成
+        # The horizon is strict: unfinished trajectories receive no T+1 decision.
+        active_mask = torch.zeros_like(active_mask)
+
+        # Legacy final-rollout code is retained but disabled by the strict horizon above.
         # 在最终轮次，给模型添加一个强制回答的提示
         if active_mask.sum():
             # print(f"\n[FINAL ROLLOUT] {active_mask.sum().item()} samples still active after {self.config.max_turns} turns. Forcing final answer...")
@@ -1807,6 +1767,17 @@ class LLMGenerationManager:
             retrievaled_images_array[idx] = self.retrievaled_images[idx]
         # 保存检索到的图像路径（用于计算 NDCG）
         rollings.non_tensor_batch['retrievaled_images'] = retrievaled_images_array
+
+        perception_evidence_array = np.empty(len(self._perception_evidence), dtype=object)
+        search_rankings_array = np.empty(len(self._search_rankings), dtype=object)
+        validator_results_array = np.empty(len(self._validator_results), dtype=object)
+        for idx in range(len(self._perception_evidence)):
+            perception_evidence_array[idx] = self._perception_evidence[idx]
+            search_rankings_array[idx] = self._search_rankings[idx]
+            validator_results_array[idx] = self._validator_results[idx]
+        rollings.non_tensor_batch['perception_evidence'] = perception_evidence_array
+        rollings.non_tensor_batch['search_rankings'] = search_rankings_array
+        rollings.non_tensor_batch['validator_results'] = validator_results_array
         
         # 保存工具调用统计信息（用于评估分析）
         if hasattr(self, '_action_stats'):
@@ -1970,16 +1941,24 @@ class LLMGenerationManager:
         
         crop_list = [content for action, content in zip(cur_actions, contents) if action == 'crop']
         ocr_list = [content for action, content in zip(cur_actions, contents) if action == 'ocr']
-        search_queries = [content for action, content in zip(cur_actions, contents) if action == 'search']
-        
-        # 建立搜索查询到原始响应的映射（用于调试打印）
-        search_query_to_response = {}
-        search_query_to_sample_idx = {}
-        for idx, (action, content) in enumerate(zip(cur_actions, contents)):
-            if action == 'search':
-                search_query_to_response[content] = predictions[idx]
-                search_query_to_sample_idx[content] = idx
-        
+        search_items = [
+            (idx, content, predictions[idx])
+            for idx, (action, content) in enumerate(zip(cur_actions, contents))
+            if action == 'search'
+        ]
+        search_queries = [query for _, query, _ in search_items]
+
+        for idx, (action, content, active) in enumerate(zip(cur_actions, contents, active_mask)):
+            if not active:
+                continue
+            valid = action in {'search', 'crop', 'ocr', 'answer'}
+            if action in {'crop', 'ocr'} and valid:
+                image_id = str(content.get('image_id', '')) if isinstance(content, dict) else ''
+                match = re.fullmatch(r'image_(\d+)', image_id)
+                exposed_id = int(match.group(1)) if match else -1
+                valid = 1 <= exposed_id <= len(self.retrievaled_images[idx])
+            self._validator_results[idx].append(1 if valid else 0)
+
         if do_search:
             if len(search_queries) > 0:
                 batch_size = 100
@@ -1993,14 +1972,14 @@ class LLMGenerationManager:
                 
                 for i in range(0, len(search_queries), batch_size):
                     batch_queries = search_queries[i:i + batch_size]
+                    batch_items = search_items[i:i + batch_size]
                     search_results_single_batch = []  # Initialize to empty list to avoid UnboundLocalError
                     
                     try:
                         if is_limited_search:
                             # === 受限搜索模式：需要提取 file_hash ===
                             batch_file_hashes = []
-                            for query in batch_queries:
-                                sample_idx = search_query_to_sample_idx.get(query)
+                            for sample_idx, query, _ in batch_items:
                                 if sample_idx is not None and extra_info_list is not None and sample_idx < len(extra_info_list):
                                     extra_info = extra_info_list[sample_idx]
                                     if extra_info and isinstance(extra_info, dict):
@@ -2022,7 +2001,7 @@ class LLMGenerationManager:
                                 json={
                                     "queries": batch_queries,
                                     "file_hashes": batch_file_hashes,
-                                    "top_k": 10
+                                    "top_k": 1
                                 },
                                 timeout=30
                             )
@@ -2039,6 +2018,10 @@ class LLMGenerationManager:
                         
                         # 尝试解析 JSON
                         search_results_single_batch = response.json()
+                        for (sample_idx, _, _), results in zip(batch_items, search_results_single_batch):
+                            ranking = _page_ids_from_search_results(results[:1])
+                            if ranking:
+                                self._search_rankings[sample_idx].append(ranking)
                         search_results.extend(search_results_single_batch)
                         
                     except requests.exceptions.Timeout:
@@ -2090,20 +2073,17 @@ class LLMGenerationManager:
                         search_results.extend(search_results_single_batch)
                     
                     # === DEBUG: 打印 search_engine 返回的结果，以及模型的完整 think 和 tools_call ===
-                    for query_idx, (query, results) in enumerate(zip(batch_queries, search_results_single_batch)):
+                    for query_idx, ((sample_idx, query, full_response), results) in enumerate(zip(batch_items, search_results_single_batch)):
                         # print(f"\n{'='*60}")
                         # print(f"[SEARCH DEBUG] Query {i + query_idx}: {query}")
                         # print(f"[SEARCH DEBUG] Number of results: {len(results)}")
                         
                         # 打印模型的完整响应（包含 <think> 和 <tools_call>）
-                        if query in search_query_to_response:
-                            sample_idx = search_query_to_sample_idx.get(query, 'unknown')
-                            full_response = search_query_to_response[query]
-                            # print(f"[SEARCH DEBUG] Sample {sample_idx} - Model full response:")
-                            # print(f"============================ Model full response ============================")
-                            # print(f"{full_response}")
-                            # print(f"============================ End of model response ============================")
-                            pass
+                        # print(f"[SEARCH DEBUG] Sample {sample_idx} - Model full response:")
+                        # print(f"============================ Model full response ============================")
+                        # print(f"{full_response}")
+                        # print(f"============================ End of model response ============================")
+                        pass
                         
                         if len(results) > 0:
                             for res_idx, res in enumerate(results[:5]):  # 只打印前5个结果
@@ -2159,7 +2139,12 @@ class LLMGenerationManager:
                         else:
                             raise ValueError(f"Invalid image_id format: {image_id_str}")
                         
-                        if len(region) == 4 and all(coord >= 0 for coord in region):
+                        if (
+                            len(region) == 4
+                            and all(isinstance(coord, (int, float)) and not isinstance(coord, bool) for coord in region)
+                            and 0 <= region[0] < region[2] <= 1
+                            and 0 <= region[1] < region[3] <= 1
+                        ):
                             # 返回包含 image_id 和 region 的字典
                             next_obs.append({'image_id': image_id, 'region': region})
                         else:
@@ -2182,7 +2167,12 @@ class LLMGenerationManager:
                         else:
                             raise ValueError(f"Invalid image_id format: {image_id_str}")
                         
-                        if len(region) == 4 and all(coord >= 0 for coord in region):
+                        if (
+                            len(region) == 4
+                            and all(isinstance(coord, (int, float)) and not isinstance(coord, bool) for coord in region)
+                            and 0 <= region[0] < region[2] <= 1
+                            and 0 <= region[1] < region[3] <= 1
+                        ):
                             # 返回包含 image_id, region 和 action_type 的字典
                             next_obs.append({'action_type': 'ocr', 'image_id': image_id, 'region': region})
                         else:
@@ -2219,71 +2209,46 @@ class LLMGenerationManager:
         VALID_ACTIONS = {'search', 'crop', 'ocr', 'answer'}
         
         def parse_json_format(text):
-            """Parse JSON format: {"think": "...", "action": "...", "arguments": {...}, "answer": ...}
-            
-            处理特殊情况：
-            1. 模型可能输出 <think>...</think> 标签包裹的内容
-            2. 可能有多个 JSON 对象，需要找到第一个有效的
-            """
-            import re as re_module
-            
-            # 首先尝试移除 <think>...</think> 标签内的内容
-            # 因为 Qwen3-VL-Thinking 模型可能会在 <think> 标签内输出无效的 JSON
-            text_without_think = re_module.sub(r'<think>.*?</think>', '', text, flags=re_module.DOTALL)
-            
-            # 如果移除后还有内容，优先解析移除后的内容
-            texts_to_try = [text_without_think, text] if text_without_think.strip() else [text]
-            
-            for try_text in texts_to_try:
-                # 找到所有可能的 JSON 对象起始位置
-                start_positions = [i for i, c in enumerate(try_text) if c == '{']
-                
-                for start_idx in start_positions:
-                    try:
-                        # 使用括号匹配找到对应的 }
-                        brace_count = 0
-                        end_idx = -1
-                        for i in range(start_idx, len(try_text)):
-                            if try_text[i] == '{':
-                                brace_count += 1
-                            elif try_text[i] == '}':
-                                brace_count -= 1
-                                if brace_count == 0:
-                                    end_idx = i
-                                    break
-                        
-                        if end_idx == -1:
-                            continue
-                        
-                        json_str = try_text[start_idx:end_idx + 1]
-                        parsed = json.loads(json_str)
-                        
-                        # 验证必需字段
-                        required_fields = ['think', 'action', 'arguments', 'answer']
-                        if not all(key in parsed for key in required_fields):
-                            continue
-                        
-                        action = parsed.get('action', '')
-                        if action not in VALID_ACTIONS:
-                            continue
-                        
-                        # 根据 action 类型提取 content
-                        if action == 'search':
-                            content = parsed.get('arguments', {}).get('query', '')
-                        elif action == 'crop':
-                            content = parsed.get('arguments', {})
-                        elif action == 'ocr':
-                            content = parsed.get('arguments', {})
-                        elif action == 'answer':
-                            content = parsed.get('answer', '')
-                        else:
-                            continue
-                        
-                        return action, content
-                    except (json.JSONDecodeError, ValueError, TypeError):
-                        continue
-            
-            return None, None
+            """Parse one strict JSON decision using the same validator as R_fmt."""
+            try:
+                parsed = json.loads(text.strip())
+            except (json.JSONDecodeError, ValueError, TypeError):
+                return None, None
+
+            required_fields = {'think', 'action', 'arguments', 'answer'}
+            if not isinstance(parsed, dict) or not required_fields.issubset(parsed):
+                return None, None
+            if not isinstance(parsed.get('think'), str) or not isinstance(parsed.get('arguments'), dict):
+                return None, None
+
+            action = parsed.get('action')
+            arguments = parsed['arguments']
+            answer = parsed.get('answer')
+            if action == 'search':
+                content = arguments.get('query')
+                if not isinstance(content, str) or not content.strip() or answer is not None:
+                    return None, None
+            elif action in {'crop', 'ocr'}:
+                image_id = arguments.get('image_id')
+                region = arguments.get('region')
+                valid_region = (
+                    isinstance(region, list)
+                    and len(region) == 4
+                    and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in region)
+                    and 0 <= region[0] < region[2] <= 1
+                    and 0 <= region[1] < region[3] <= 1
+                )
+                if not isinstance(image_id, str) or not image_id.strip() or not valid_region or answer is not None:
+                    return None, None
+                content = arguments
+            elif action == 'answer':
+                if answer is None:
+                    return None, None
+                content = answer
+            else:
+                return None, None
+
+            return action, content
                 
         for idx, prediction in enumerate(predictions):
             if isinstance(prediction, str):

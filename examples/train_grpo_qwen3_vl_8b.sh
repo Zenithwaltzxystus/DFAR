@@ -41,11 +41,7 @@ model_path=DFAR/models/Qwen3-VL-8B-Thinking
 #model_path=DFAR/models/Qwen2.5-VL-7B-Instruct
 
 train_batch_size=8
-ppo_mini_batch_size=$((4 * n_gpus))
-# 确保 train_batch_size >= ppo_mini_batch_size
-if [ $ppo_mini_batch_size -gt $train_batch_size ]; then
-    ppo_mini_batch_size=$train_batch_size
-fi
+ppo_mini_batch_size=32
 ppo_micro_batch_size_per_gpu=1
 log_prob_micro_batch_size_per_gpu=1
 n_agent=5
@@ -75,38 +71,18 @@ USE_LOCAL_RM=${USE_LOCAL_RM:-true}
 LOCAL_RM_PATH=${LOCAL_RM_PATH:-"DFAR/models/Skywork-Reward-V2-Llama-3.2-3B"}
 LOCAL_RM_DEVICE=${LOCAL_RM_DEVICE:-"cpu"}  # Use CPU to avoid GPU memory conflicts
 
-# Curriculum reward scheduling (can be tuned for experiments)
+# Curriculum reward scheduling. Internal order: answer, format, perception, retrieval.
 CURRICULUM_ENABLED=${CURRICULUM_ENABLED:-true}
-#w0 w_model,w_format,w_tools,w_ndcg
-# W_0=${W_0:-"[0.50,0.20,0.10,0.20]"}
-# W_1=${W_1:-"[0.70,0.10,0.10,0.10]"}
-# W_2=${W_2:-"[0.70,0.10,0.15,0.05]"}
-
-
-#w2
-# W_0=${W_0:-"[0.40,0.20,0.30,0.10]"}
-# W_1=${W_1:-"[0.50,0.10,0.20,0.10]"}
-# W_2=${W_2:-"[0.70,0.10,0.15,0.05]"}
-
-# TAU_1=${TAU_1:-0.25}
-# TAU_2=${TAU_2:-0.80}
-# CURRICULUM_K=${CURRICULUM_K:-12.0}
-# TOOLS_W_S=${TOOLS_W_S:-3.0}
-# TOOLS_W_C=${TOOLS_W_C:-1.0}
-# TOOLS_W_O=${TOOLS_W_O:-2.0}
-# TOOLS_BUDGET=${TOOLS_BUDGET:-$((max_turns - 1))}
-
-#w1 w_model,w_format,w_tools,w_ndcg
 W_0=${W_0:-"[0.50,0.20,0.20,0.10]"}
 W_1=${W_1:-"[0.60,0.10,0.20,0.10]"}
 W_2=${W_2:-"[0.70,0.10,0.15,0.05]"}
 TAU_1=${TAU_1:-0.25}
-TAU_2=${TAU_2:-0.70}
+TAU_2=${TAU_2:-0.80}
 CURRICULUM_K=${CURRICULUM_K:-12.0}
 TOOLS_W_S=${TOOLS_W_S:-3.0}
 TOOLS_W_C=${TOOLS_W_C:-1.0}
 TOOLS_W_O=${TOOLS_W_O:-2.0}
-TOOLS_BUDGET=${TOOLS_BUDGET:-$((max_turns - 1))}
+TOOLS_BUDGET=${TOOLS_BUDGET:-$max_turns}
 
 # Optional: use Jina embedding to compute Rel(y)=max_t cos(e_t,a)
 TOOLS_EMBED_ENABLED=${TOOLS_EMBED_ENABLED:-true}
@@ -146,15 +122,15 @@ fi
 # Run the script directly to avoid conflicts with installed verl package
 python3 "${CODE_DIR}/verl/verl/trainer/main_ppo_dfar.py" \
     algorithm.adv_estimator=grpo \
-    data.train_files=DFAR/data/slidevqa.parquet \
-    data.val_files=DFAR/data/slidevqa.parquet \
+    data.train_files=DFAR/data/slidevqa_filtered.parquet \
+    data.val_files=DFAR/data/slidevqa_filtered.parquet \
     data.train_batch_size=$train_batch_size \
     data.max_prompt_length=40960 \
     data.max_response_length=28672 \
     data.image_key=images \
     data.return_raw_chat=True \
     actor_rollout_ref.model.path=$model_path \
-    actor_rollout_ref.actor.optim.lr=1e-7 \
+    actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.actor.optim.lr_warmup_steps=5 \
     actor_rollout_ref.actor.optim.lr_warmup_steps_ratio=0.285 \
     actor_rollout_ref.model.use_remove_padding=True \
@@ -211,7 +187,7 @@ python3 "${CODE_DIR}/verl/verl/trainer/main_ppo_dfar.py" \
     trainer.nnodes=1 \
     trainer.save_freq=21 \
     trainer.test_freq=252 \
-    trainer.total_epochs=1 \
+    trainer.total_epochs=2 \
     trainer.resume_mode=$RESUME_MODE \
     trainer.resume_from_path=$RESUME_FROM_PATH \
     trainer.val_before_train=$val_before_train \

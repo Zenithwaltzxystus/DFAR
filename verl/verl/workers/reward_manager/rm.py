@@ -11,10 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""
-RMManager for DFAR-style reward computation.
-Uses local Skywork-Reward model for evaluation.
-"""
+"""DFAR trajectory rewards described in the paper."""
 
 from verl import DataProto
 from verl.utils.reward_score import _default_compute_score
@@ -47,13 +44,17 @@ def ndcg(sorted_docs, golden_answer_list):
     :return: NDCG 值
     """
     # 将文档映射为相关性分数（在 golden_answer_list 中的文档为 1，否则为 0）
-    relevance_scores = [1 if doc in golden_answer_list else 0 for doc in sorted_docs]
+    # Duplicate pages contribute only on first exposure, as specified in Eq. (7).
+    unique_docs = list(dict.fromkeys(sorted_docs))
+    unique_golden = list(dict.fromkeys(golden_answer_list))
+    relevance_scores = [1 if doc in unique_golden else 0 for doc in unique_docs]
     
     # 计算 DCG
     dcg_value = dcg(relevance_scores)
     
     # 计算 IDCG（理想情况下的 DCG，所有相关文档都排在前面）
-    ideal_relevance_scores = [1] * len(golden_answer_list) + [0] * (len(sorted_docs) - len(golden_answer_list))
+    ideal_hits = min(len(unique_golden), len(unique_docs))
+    ideal_relevance_scores = [1] * ideal_hits + [0] * (len(unique_docs) - ideal_hits)
     idcg_value = dcg(ideal_relevance_scores)
     
     # 防止分母为零
@@ -222,27 +223,9 @@ class LocalRewardModel:
                 response=item['generated_answer'],
                 reference=item['reference_answer']
             )
-            # DEBUG: 打印原始reward model分数
-            print(f"[DEBUG LocalRewardModel] Item {idx}: raw_score={score:.4f}, binary={1.0 if score > 0.5 else 0.0}")
+            print(f"[DEBUG LocalRewardModel] Item {idx}: raw_score={score:.4f}")
             scores.append(score)
         return scores
-
-
-
-class JinaV4TextEmbedder:
-    """Lightweight text embedder for Jina v4 similarity scoring."""
-
-    def __init__(self, model_path: str, device: str = "cpu"):
-        from transformers import AutoModel
-
-        self.model = AutoModel.from_pretrained(model_path, trust_remote_code=True, device_map=device)
-        self.device = device
-
-    def encode_text(self, text: str, prompt_name: str = "query") -> np.ndarray:
-        with torch.no_grad():
-            emb = self.model.encode_text(texts=[text], task="retrieval", prompt_name=prompt_name)
-            emb = torch.stack(emb).to("cpu").numpy().astype("float32")[0]
-        return emb
 
 
 class JinaV4TextEmbedder:
@@ -262,9 +245,9 @@ class JinaV4TextEmbedder:
             emb = torch.stack(emb).to("cpu").numpy().astype("float32")[0]
         return emb
 
-    def encode_image(self, image_path: str) -> np.ndarray:
+    def encode_image(self, image) -> np.ndarray:
         from PIL import Image
-        img = Image.open(image_path).convert("RGB")
+        img = Image.open(image).convert("RGB") if isinstance(image, (str, os.PathLike)) else image.convert("RGB")
         with torch.no_grad():
             emb = self.model.encode_image(images=[img], task="retrieval")
             emb = torch.stack(emb).to("cpu").numpy().astype("float32")[0]
@@ -294,7 +277,7 @@ class RMManager:
         tools_ws: float = 3.0,
         tools_wc: float = 1.0,
         tools_wo: float = 2.0,
-        tools_budget: int = 11,
+        tools_budget: int = 12,
         tools_embed_enabled: bool = False,
         tools_embed_model_path: str = "",
         tools_embed_device: str = "cpu",
@@ -334,8 +317,8 @@ class RMManager:
 
         # Curriculum reward scheduling params
         self.curriculum_enabled = bool(curriculum_enabled)
-        self.curriculum_w0 = tuple(curriculum_w0) if curriculum_w0 is not None else (0.50, 0.20, 0.10, 0.20)
-        self.curriculum_w1 = tuple(curriculum_w1) if curriculum_w1 is not None else (0.70, 0.10, 0.10, 0.10)
+        self.curriculum_w0 = tuple(curriculum_w0) if curriculum_w0 is not None else (0.50, 0.20, 0.20, 0.10)
+        self.curriculum_w1 = tuple(curriculum_w1) if curriculum_w1 is not None else (0.60, 0.10, 0.20, 0.10)
         self.curriculum_w2 = tuple(curriculum_w2) if curriculum_w2 is not None else (0.70, 0.10, 0.15, 0.05)
         self.curriculum_tau1 = float(curriculum_tau1)
         self.curriculum_tau2 = float(curriculum_tau2)
@@ -394,8 +377,7 @@ class RMManager:
             response=data_eval_item["generated_answer"],
             reference=data_eval_item["reference_answer"]
         )
-        # Convert to binary (threshold at 0.5)
-        return 1.0 if score > 0.5 else 0.0
+        return float(score)
 
     def set_training_progress(self, current_step: int, total_training_steps: int | None = None):
         """Set current global step for curriculum scheduling."""
@@ -425,6 +407,15 @@ class RMManager:
             extra_info=extra_info,
         )
 
+    @staticmethod
+    def _apply_execution_validator(format_score: float, data_item) -> float:
+        results = data_item.non_tensor_batch.get('validator_results', [])
+        if isinstance(results, np.ndarray):
+            results = results.tolist()
+        if not isinstance(results, list) or not results:
+            return 0.0
+        return float(format_score) if all(int(value) == 1 for value in results) else 0.0
+
     def _sigmoid_gate(self, p: float, tau: float) -> float:
         return 1.0 / (1.0 + math.exp(-self.curriculum_k * (p - tau)))
 
@@ -449,9 +440,9 @@ class RMManager:
             w = (1.0 - g1) * self.curriculum_w0[idx] + (g1 - g2) * self.curriculum_w1[idx] + g2 * self.curriculum_w2[idx]
             mixed.append(float(w))
 
-        # Normalize to keep scale stable (optional but practical)
+        # The reported profiles sum to one; retain exact paper weights after interpolation.
         total_w = sum(mixed)
-        if total_w > 0:
+        if total_w > 0 and not math.isclose(total_w, 1.0, rel_tol=0.0, abs_tol=1e-6):
             mixed = [w / total_w for w in mixed]
 
         return mixed[0], mixed[1], mixed[2], mixed[3]
@@ -493,7 +484,17 @@ class RMManager:
                 continue
         return objs
 
-    def _compute_tools_score(self, raw_response: str, generated_answer: str, data_item=None) -> tuple[float, dict[str, Any]]:
+    @staticmethod
+    def _perception_evidence(data_item) -> list[dict[str, Any]]:
+        if data_item is None:
+            return []
+        ntb = getattr(data_item, "non_tensor_batch", {}) or {}
+        evidence = ntb.get("perception_evidence", [])
+        if isinstance(evidence, np.ndarray):
+            evidence = evidence.tolist()
+        return evidence if isinstance(evidence, list) else []
+
+    def _compute_tools_score(self, raw_response: str, reference_answer: str, data_item=None) -> tuple[float, dict[str, Any]]:
         # Count actions
         objs = self._extract_json_actions(raw_response)
         n_s = n_c = n_o = 0
@@ -506,61 +507,25 @@ class RMManager:
             elif action == "ocr":
                 n_o += 1
 
-        # Relevance Rel(y)=max_t cos(e_t, a), where z_t comes from crop images and ocr text
+        # Eq. (5): R_use=max_e sim_phi(e, y*), over successful crop/OCR observations.
         rel = 0.0
         if self.tools_embed_enabled and self.tools_embedder is not None:
             try:
-                ans_text = (generated_answer or "").strip()
-                if ans_text:
-                    answer_vec = self.tools_embedder.encode_text(ans_text, prompt_name="passage")
+                answer_text = (reference_answer or "").strip()
+                if answer_text:
+                    answer_vec = self.tools_embedder.encode_text(answer_text, prompt_name="passage")
                     sim_scores: list[float] = []
 
-                    # 1) OCR textual evidence z_t
-                    for obj in objs:
-                        action = str(obj.get("action", "")).lower()
-                        if action != "ocr":
-                            continue
-                        z_t = obj.get("observation") or obj.get("output") or obj.get("result") or obj.get("answer")
-                        if z_t is None:
-                            continue
-                        z_t_str = str(z_t).strip()
-                        if not z_t_str:
-                            continue
-                        e_t = self.tools_embedder.encode_text(z_t_str, prompt_name="passage")
-                        sim_scores.append(self._safe_cosine(e_t, answer_vec))
-
-                    # 2) crop image evidence z_t
-                    image_paths: list[str] = []
-                    for obj in objs:
-                        action = str(obj.get("action", "")).lower()
-                        if action != "crop":
-                            continue
-                        for key in ("image_path", "crop_path", "file_path", "path"):
-                            v = obj.get(key)
-                            if isinstance(v, str) and os.path.exists(v):
-                                image_paths.append(v)
-                        args = obj.get("arguments", {})
-                        if isinstance(args, dict):
-                            for key in ("image_path", "crop_path", "file_path", "path"):
-                                v = args.get(key)
-                                if isinstance(v, str) and os.path.exists(v):
-                                    image_paths.append(v)
-
-                    # Fallback: use retrieved image paths from dataproto if crop path not serialized in raw json
-                    if not image_paths and data_item is not None:
-                        ntb = getattr(data_item, "non_tensor_batch", {}) or {}
-                        retrieved = ntb.get("retrievaled_images") or ntb.get("retrieved_images") or []
-                        if isinstance(retrieved, list):
-                            for p in retrieved:
-                                if isinstance(p, str) and os.path.exists(p):
-                                    image_paths.append(p)
-
-                    for p in image_paths:
-                        try:
-                            e_t_img = self.tools_embedder.encode_image(p)
-                            sim_scores.append(self._safe_cosine(e_t_img, answer_vec))
-                        except Exception:
-                            continue
+                    for evidence in self._perception_evidence(data_item):
+                        evidence_type = str(evidence.get("type", "")).lower()
+                        if evidence_type == "ocr":
+                            text = str(evidence.get("text", "")).strip()
+                            if text:
+                                evidence_vec = self.tools_embedder.encode_text(text, prompt_name="passage")
+                                sim_scores.append(self._safe_cosine(evidence_vec, answer_vec))
+                        elif evidence_type == "crop" and evidence.get("image") is not None:
+                            evidence_vec = self.tools_embedder.encode_image(evidence["image"])
+                            sim_scores.append(self._safe_cosine(evidence_vec, answer_vec))
 
                     if sim_scores:
                         rel = max(sim_scores)
@@ -568,13 +533,12 @@ class RMManager:
                 print(f"[RMManager] tools embedding failed, fallback rel=0.0: {e}")
                 rel = 0.0
         else:
-            # Fallback relevance proxy when embedding is disabled: if any retrieval evidence exists, rel=1
-            rel = 1.0 if (n_c + n_o) > 0 else 0.0
+            rel = 0.0
 
         cost = self.tools_ws * n_s + self.tools_wc * n_c + self.tools_wo * n_o
         eff = math.exp(-float(cost) / float(self.tools_budget))
-        # New formula: tools_score = (1 + Rel(y)) * exp(-cost / B)
-        tools_score = (1.0 + float(rel)) * float(eff)
+        # Eq. (6): R_per = R_use * R_eff.
+        tools_score = float(rel) * float(eff)
         return tools_score, {
             "n_s": n_s,
             "n_c": n_c,
@@ -617,6 +581,7 @@ class RMManager:
                 ground_truth=ground_truth,
                 extra_info=extra_info,
             )
+            score = self._apply_execution_validator(score, data_item)
             scores.append(score)
         data.batch['acc'] = torch.tensor(scores, dtype=torch.float32, device=prompt_ids.device)
         return scores
@@ -634,7 +599,6 @@ class RMManager:
         already_print_data_sources = {}
 
         data_eval = []
-        raw_responses = []  # 保存模型的原始输出
         for i in range(len(data)):
             data_item = data[i]
             prompt_ids = data_item.batch['prompts']
@@ -646,8 +610,6 @@ class RMManager:
             
             # 解码模型的原始输出
             raw_response = self.tokenizer.decode(valid_response_ids)
-            raw_responses.append(raw_response)
-            
             generated_answer = get_answer_from_predict_str(raw_response)
             if generated_answer is None:
                 # 如果无法从 JSON 中提取答案，使用原始输出作为 generated_answer
@@ -661,7 +623,6 @@ class RMManager:
             ))
 
         data_to_be_eval = []
-        data_to_be_eval_indices = []  # Track which indices need evaluation
         for i in range(len(data)):
             data_item = data[i]  # DataProtoItem
 
@@ -692,18 +653,18 @@ class RMManager:
                 ground_truth=ground_truth,
                 extra_info=extra_info,
             )
+            score = self._apply_execution_validator(score, data_item)
             
             if score > 0.0:
                 data_to_be_eval.append(data_eval[i])
-                data_to_be_eval_indices.append(i)
         
         eval_results = []
         if len(data_to_be_eval) > 0:
             # Use local model for batch scoring
             print(f"[RMManager] Using local reward model for {len(data_to_be_eval)} items...")
             raw_scores = self.local_rm.batch_score(data_to_be_eval)
-            # Convert to binary scores
-            eval_results = [1.0 if s > 0.5 else 0.0 for s in raw_scores]
+            # Eq. (8) uses the continuous sigmoid-normalized score directly.
+            eval_results = [float(s) for s in raw_scores]
         
         eval_results_iter = iter(eval_results)
         for i in range(len(data)):
@@ -736,12 +697,13 @@ class RMManager:
                 ground_truth=ground_truth,
                 extra_info=extra_info,
             )
+            score = self._apply_execution_validator(score, data_item)
             
             # 获取检索图片和参考图片信息（所有sample都需要）
             retrievaled_images_basename_list = [
-                os.path.basename(item.rstrip('/')).split(".jpg")[0] 
-                for item in data_item.non_tensor_batch['retrievaled_images']
-            ] if 'retrievaled_images' in data_item.non_tensor_batch else []
+                os.path.basename(item.rstrip('/')).split(".jpg")[0]
+                for item in data_item.non_tensor_batch.get('retrievaled_images', [])
+            ]
             
             # Handle reference_page as either list or tensor
             reference_page = extra_info.get("reference_page", [])
@@ -755,7 +717,15 @@ class RMManager:
                 f'{file_name.split(".pdf")[0]}_{page}' 
                 for page in reference_page
             ]
-            ndcg_value = ndcg(retrievaled_images_basename_list, reference_images_basename_list)
+            rankings = data_item.non_tensor_batch.get('search_rankings', [])
+            if isinstance(rankings, np.ndarray):
+                rankings = rankings.tolist()
+            if not isinstance(rankings, list):
+                rankings = []
+            if rankings:
+                ndcg_value = max(ndcg(ranking, reference_images_basename_list) for ranking in rankings)
+            else:
+                ndcg_value = 0.0
 
             if score > 0.0:
                 model_eval_score = next(eval_results_iter)
@@ -780,7 +750,7 @@ class RMManager:
                     format_score = float(score)
                     tools_score, tools_meta = self._compute_tools_score(
                         raw_response=data_eval[i].get('raw_response', ''),
-                        generated_answer=data_eval[i].get('generated_answer', ''),
+                        reference_answer=data_eval[i].get('reference_answer', ''),
                         data_item=data_item,
                     )
 
@@ -799,7 +769,7 @@ class RMManager:
                         f"[DEBUG RMManager] tools_meta: "
                         f"n_s={tools_meta['n_s']}, n_c={tools_meta['n_c']}, n_o={tools_meta['n_o']}, "
                         f"rel={tools_meta['rel']:.4f}, cost={tools_meta['cost']:.4f}, eff={tools_meta['eff']:.4f}, "
-                        f"exp(-t)={tools_meta.get('exp_neg_t', 0):.4f}, step={tools_meta.get('step', 0)}, tools_score={tools_score:.4f}"
+                        f"tools_score={tools_score:.4f}"
                     )
                     print(
                         f"[DEBUG RMManager] final_score: "

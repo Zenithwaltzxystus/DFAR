@@ -7,9 +7,9 @@ Complete Agent Evaluation Script for DFAR
 This script performs full agent evaluation with:
 1. vLLM worker initialization
 2. Complete agent generation loop
-3. Reward model scoring
-4. Success rate calculation (reward > 0.5)
-5. Retrieval hit rate calculation (检索命中率)
+3. Answer and trajectory export for benchmark evaluation
+4. Normalized exact-match diagnostics
+5. Retrieval hit rate calculation
 
 Retrieval Metrics:
     - retrieval_hit_rate: 检索到的页面包含参考页面的样本占总样本的比例
@@ -39,6 +39,8 @@ import ray
 import time
 import requests
 import base64
+import re
+import string
 from copy import deepcopy
 
 # Add parent directory to path for imports
@@ -93,6 +95,18 @@ def normalize_query_type(value: str) -> str:
     return normalized
 
 
+def normalize_answer(text: str) -> str:
+    """Standard normalized exact-match representation."""
+    text = str(text or "").lower()
+    text = text.translate(str.maketrans("", "", string.punctuation))
+    text = re.sub(r"\b(a|an|the)\b", " ", text)
+    return " ".join(text.split())
+
+
+def exact_match(prediction: str, reference: str) -> int:
+    return int(normalize_answer(prediction) == normalize_answer(reference))
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Complete DFAR agent evaluation")
     
@@ -129,7 +143,7 @@ def parse_args():
                        help="Maximum number of samples to evaluate (None for all)")
     
     # Generation configuration
-    parser.add_argument("--max_turns", type=int, default=16,
+    parser.add_argument("--max_turns", type=int, default=12,
                        help="Maximum number of agent turns")
     parser.add_argument("--max_prompt_length", type=int, default=20480,
                        help="Maximum prompt length")
@@ -142,14 +156,14 @@ def parse_args():
     parser.add_argument("--first_turn_top_k", type=int, default=5,
                        help="Number of images to inject on the first turn (e.g., 3 or 5)")
     
-    # Reward model configuration
-    parser.add_argument("--use_local_rm", type=bool, default=True,
-                       help="Use local reward model")
+    # Deprecated training-reward arguments are accepted for launcher compatibility only.
+    parser.add_argument("--use_local_rm", type=bool, default=False,
+                       help=argparse.SUPPRESS)
     parser.add_argument("--local_rm_path", type=str,
-                       default="/vepfs_c/zhaowenxuan/workspace/vldoc_agent_rl/code/models/Skywork-Reward-V2-Llama-3.2-3B",
-                       help="Path to local reward model")
+                       default="",
+                       help=argparse.SUPPRESS)
     parser.add_argument("--local_rm_device", type=str, default="cpu",
-                       help="Device for reward model (cpu/cuda)")
+                       help=argparse.SUPPRESS)
     
     # vLLM configuration
     parser.add_argument("--gpu_memory_utilization", type=float, default=0.5,
@@ -168,64 +182,6 @@ def parse_args():
                        help="Directory to save evaluation results")
     
     return parser.parse_args()
-
-
-class LocalRewardModel:
-    """Local reward model using Skywork-Reward-V2-Llama-3.2-3B."""
-    
-    def __init__(self, model_path: str, device: str = "cuda"):
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer
-        
-        print(f"[LocalRewardModel] Loading reward model from {model_path}...")
-        
-        # Check CUDA availability
-        if device == "cuda" and not torch.cuda.is_available():
-            print(f"[LocalRewardModel] Warning: CUDA not available, falling back to CPU")
-            device = "cpu"
-        
-        self.device = device
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
-        
-        model_dtype = torch.bfloat16 if device != "cpu" else torch.float32
-        
-        self.model = AutoModelForSequenceClassification.from_pretrained(
-            model_path,
-            torch_dtype=model_dtype,
-            trust_remote_code=True,
-            device_map=device if device != "cpu" else None
-        )
-        
-        if device == "cpu":
-            self.model = self.model.to(device)
-        
-        self.model.eval()
-        print(f"[LocalRewardModel] Reward model loaded successfully on {device}")
-    
-    def score(self, query: str, response: str, reference: str) -> float:
-        """Score a response given a query and reference answer."""
-        conversation = [
-            {"role": "user", "content": f"Question: {query}\n\nReference Answer: {reference}"},
-            {"role": "assistant", "content": response}
-        ]
-        
-        text = self.tokenizer.apply_chat_template(
-            conversation,
-            tokenize=False,
-            add_generation_prompt=False
-        )
-        
-        inputs = self.tokenizer(
-            text,
-            return_tensors="pt",
-            truncation=True,
-            max_length=2048
-        ).to(self.device)
-        
-        with torch.no_grad():
-            outputs = self.model(**inputs)
-            score = torch.sigmoid(outputs.logits).item()
-        
-        return score
 
 
 class ApiActorRollout:
@@ -694,7 +650,7 @@ def initialize_vllm_workers(args, tokenizer, processor):
                     '_target_': 'verl.workers.config.FSDPOptimizerConfig',
                     'optimizer': 'AdamW',
                     'optimizer_impl': 'torch.optim',
-                    'lr': 1e-7,
+                    'lr': 1e-6,
                     'lr_warmup_steps': 5,
                     'lr_warmup_steps_ratio': 0.285,
                     'total_training_steps': 1,
@@ -987,8 +943,7 @@ def initialize_vllm_workers(args, tokenizer, processor):
 
 def evaluate_batch(generation_manager: LLMGenerationManager,
                   batch: DataProto,
-                  tokenizer,
-                  reward_model: LocalRewardModel) -> Dict[str, Any]:
+                  tokenizer) -> Dict[str, Any]:
     """Evaluate a single batch using the agent generation loop."""
     
     # Set meta_info for generation (matching training script)
@@ -1042,9 +997,8 @@ def evaluate_batch(generation_manager: LLMGenerationManager,
         # No action stats available - use empty dicts
         action_stats_list = [{} for _ in range(len(answers))]
     
-    # Compute rewards
-    print("  Computing rewards...")
-    rewards = []
+    # Skywork is a training reward only. Evaluation exports answers and EM diagnostics.
+    exact_matches = []
     for i in range(len(answers)):
         extra_info = output.non_tensor_batch['extra_info'][i]
         
@@ -1061,13 +1015,9 @@ def evaluate_batch(generation_manager: LLMGenerationManager,
         reference = extra_info.get('answer', '')
         generated = answers[i]
         
-        score = reward_model.score(query, generated, reference)
-        rewards.append(score)
-        
-        print(f"    Sample {i}: reward={score:.4f}, success={1 if score > 0.5 else 0}")
-    
-    # Compute success (reward > 0.5)
-    successes = [1 if r > 0.5 else 0 for r in rewards]
+        em = exact_match(generated, reference)
+        exact_matches.append(em)
+        print(f"    Sample {i}: exact_match={em}")
     
     # Collect sample details for JSON output
     sample_details = []
@@ -1076,20 +1026,18 @@ def evaluate_batch(generation_manager: LLMGenerationManager,
         query = extra_info.get('question', '')
         reference = extra_info.get('answer', '')
         generated = answers[i]
-        score = rewards[i]
         sample_details.append({
             'sample_id': i,
             'query': query,
             'generated': generated,
             'reference': reference,
-            'score': float(score)
+            'exact_match': exact_matches[i]
         })
     
     return {
         'responses': responses_str,
         'answers': answers,
-        'rewards': rewards,
-        'successes': successes,
+        'exact_matches': exact_matches,
         'extra_info': output.non_tensor_batch['extra_info'],
         'retrieved_pages': retrieved_pages_list,
         'action_stats': action_stats_list,  # 新增：工具调用统计
@@ -1147,9 +1095,6 @@ def main():
     print(f"Loading tokenizer and processor from {args.base_model_path}...")
     tokenizer = hf_tokenizer(args.base_model_path)
     processor = hf_processor(args.base_model_path, use_fast=True)
-    
-    # Load reward model
-    reward_model = LocalRewardModel(args.local_rm_path, args.local_rm_device)
     
     # Update args.model_path to use the resolved model path for vLLM initialization
     args.model_path = model_path
@@ -1220,7 +1165,7 @@ def main():
         
         # Evaluate batch
         try:
-            batch_results = evaluate_batch(generation_manager, batch, tokenizer, reward_model)
+            batch_results = evaluate_batch(generation_manager, batch, tokenizer)
             
             # 累积样本详情
             if 'sample_details' in batch_results:
@@ -1284,8 +1229,7 @@ def main():
                     'source_type': source_type,
                     'generated_answer': batch_results['answers'][i],
                     'full_response': batch_results['responses'][i][:500],  # Truncate for storage
-                    'reward': float(batch_results['rewards'][i]),
-                    'success': int(batch_results['successes'][i]),
+                    'exact_match': int(batch_results['exact_matches'][i]),
                     'tool_call_stats': tool_call_stats,  # 新增：工具调用统计
                     'raw_extra_info': convert_to_json_serializable(extra_info)
                 })
@@ -1331,8 +1275,7 @@ def main():
                     'source_type': source_type,
                     'generated_answer': '',
                     'full_response': f'Error: {str(e)}',
-                    'reward': 0.0,
-                    'success': 0,
+                    'exact_match': 0,
                     'tool_call_stats': {},  # 新增：错误情况下使用空字典
                     'error': str(e)
                 })
@@ -1344,8 +1287,7 @@ def main():
     print(f"\nSaved detailed results to {results_path}")
     
     # Compute and save metrics
-    rewards = [r['reward'] for r in all_results]
-    successes = [r['success'] for r in all_results]
+    exact_matches = [r['exact_match'] for r in all_results]
     
     # Compute retrieval hit rate
     retrieval_hits = []
@@ -1370,10 +1312,8 @@ def main():
     
     metrics = {
         'total_samples': len(all_results),
-        'mean_reward': float(np.mean(rewards)),
-        'std_reward': float(np.std(rewards)),
-        'success_rate': float(np.mean(successes)),
-        'num_successes': int(np.sum(successes)),
+        'exact_match': float(np.mean(exact_matches)),
+        'num_exact_matches': int(np.sum(exact_matches)),
         'evaluation_time': datetime.now().isoformat(),
         'config': {
             'model_path': args.model_path,
@@ -1388,24 +1328,24 @@ def main():
         query_types = ['single_hop', 'multi_hop']
         per_type = {}
         for qt in query_types:
-            subset = [r['success'] for r in all_results if r.get('query_type') == qt]
+            subset = [r['exact_match'] for r in all_results if r.get('query_type') == qt]
             per_type[qt] = {
                 'count': len(subset),
-                'success_rate': float(np.mean(subset)) if subset else None
+                'exact_match': float(np.mean(subset)) if subset else None
             }
-        metrics['success_rate_by_query_type'] = per_type
+        metrics['exact_match_by_query_type'] = per_type
 
     if 'mmlongdoc' in dataset_name or 'mmlongbench' in dataset_name:
         source_types = ['Text', 'Table', 'Chart', 'Figure', 'Layout']
         per_source = {}
         for st in source_types:
             # Note: source_type can be multi-value joined by '####' (e.g., "Text####Table")
-            subset = [r['success'] for r in all_results if st in str(r.get('source_type', '')).split('####')]
+            subset = [r['exact_match'] for r in all_results if st in str(r.get('source_type', '')).split('####')]
             per_source[st] = {
                 'count': len(subset),
-                'success_rate': float(np.mean(subset)) if subset else None
+                'exact_match': float(np.mean(subset)) if subset else None
             }
-        metrics['success_rate_by_source_type'] = per_source
+        metrics['exact_match_by_source_type'] = per_source
     
     # Add retrieval metrics if available
     if retrieval_hits:
@@ -1454,9 +1394,9 @@ def main():
     print("Evaluation Metrics:")
     print(f"{'='*60}")
     print(f"Total Samples: {metrics['total_samples']}")
-    print(f"Mean Reward: {metrics['mean_reward']:.4f} ± {metrics['std_reward']:.4f}")
-    print(f"Success Rate (reward > 0.5): {metrics['success_rate']:.2%}")
-    print(f"Number of Successes: {metrics['num_successes']}/{metrics['total_samples']}")
+    print(f"Normalized Exact Match: {metrics['exact_match']:.2%}")
+    print(f"Exact Matches: {metrics['num_exact_matches']}/{metrics['total_samples']}")
+    print("Reported QA accuracy must be computed with the benchmark evaluation protocol; Skywork is not used here.")
     
     # Display retrieval metrics if available
     if metrics['retrieval_hit_rate'] is not None:
