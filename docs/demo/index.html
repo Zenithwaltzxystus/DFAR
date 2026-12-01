@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="An illustrated walkthrough of DFAR's search, crop, OCR and answer actions, based on the paper's motivating example.">
+  <title>DFAR · An evidence-driven walkthrough</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="demo" aria-label="DFAR illustrative walkthrough">
+  <header class="masthead">
+    <a class="brand" href="https://github.com/Zenithwaltzxystus/DFAR" aria-label="DFAR repository"><span class="brand-icon" aria-hidden="true">D</span>DFAR<span class="brand-detail">VISUAL DOCUMENT QA</span></a>
+    <span class="example-label"><span></span> PAPER EXAMPLE · INTERACTIVE REPLAY</span>
+  </header>
+  <section class="question">
+    <div class="eyebrow">ONE QUESTION. AN EVIDENCE PATH.</div>
+    <h1>Which receives a lower percentage:<br><span>“Are too complex…”</span> or <span>“Take too long to get results”?</span></h1>
+  </section>
+
+  <div class="workspace">
+    <section class="evidence panel" aria-label="Document evidence">
+      <div class="panel-heading"><span class="panel-kicker">01 — DOCUMENT EVIDENCE</span><span class="chip" id="evidenceTag">Retrieved page</span></div>
+      <div class="visual">
+        <div class="document-stack" aria-hidden="true"><span></span><span></span></div>
+        <div class="document">
+          <img src="../../assets/demo/evidence-page.jpeg" width="1140" height="859" alt="Enterprise BI chart. Are too complex: 32%. Take too long to get results: 29%.">
+          <div class="crop-region" aria-hidden="true"><span>POLICY-SELECTED REGION</span><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="evidence-caption"><span class="caption-dot"></span><span id="evidenceCaption">A relevant page becomes available to the agent.</span></div>
+      </div>
+    </section>
+
+    <section class="agent panel" aria-label="Current agent action" aria-live="polite">
+      <div class="panel-heading"><span class="panel-kicker">02 — AGENT ACTION</span><span class="step-count" id="stepCount">1 / 4</span></div>
+      <div class="action-body">
+        <div class="action-title"><span class="action-icon" id="actionIcon" aria-hidden="true">⌕</span><div><div class="action-type" id="actionType">SEARCH</div><h2 id="actionHeading">Find the relevant page</h2></div></div>
+        <p class="action-description" id="actionDescription"></p>
+        <div class="code-heading"><span>STRUCTURED DECISION</span><span>JSON</span></div>
+        <pre class="code" id="actionCode" tabindex="0"></pre>
+        <div class="reading" id="reading" hidden>
+          <div><span>Are too complex…</span><strong>32<span>%</span></strong></div>
+          <div class="lower"><span>Take too long…</span><strong>29<span>%</span></strong></div>
+        </div>
+        <div class="answer" id="answer" hidden><span class="answer-check" aria-hidden="true">✓</span><div><span class="answer-label">EVIDENCE-GROUNDED ANSWER</span><strong>Take too long to get results.</strong><span>29% is lower than 32%.</span></div></div>
+        <div class="principle" id="principle"></div>
+      </div>
+    </section>
+  </div>
+
+  <nav class="timeline" aria-label="Walkthrough steps">
+    <button type="button" data-step="0"><span class="step-number">01</span><span><strong>Search</strong><small>Find a page</small></span><span class="step-arrow" aria-hidden="true">→</span></button>
+    <button type="button" data-step="1"><span class="step-number">02</span><span><strong>Crop</strong><small>Focus on a region</small></span><span class="step-arrow" aria-hidden="true">→</span></button>
+    <button type="button" data-step="2"><span class="step-number">03</span><span><strong>OCR</strong><small>Read exact values</small></span><span class="step-arrow" aria-hidden="true">→</span></button>
+    <button type="button" data-step="3"><span class="step-number">04</span><span><strong>Answer</strong><small>Use the evidence</small></span><span class="step-arrow" aria-hidden="true">✓</span></button>
+  </nav>
+  <footer>
+    <p>Illustrative replay of the paper’s motivating example.<span class="footer-extra"> No model is run in this page.</span></p>
+    <div class="controls"><button type="button" id="previous" aria-label="Previous step">←</button><button type="button" id="play" aria-label="Play walkthrough">Play</button><button type="button" id="next" aria-label="Next step">→</button></div>
+  </footer>
+</main>
+<script src="demo.js"></script>
+</body>
+</html>

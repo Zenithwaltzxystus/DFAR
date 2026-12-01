@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="370" viewBox="0 0 1440 370" role="img" aria-labelledby="title desc">
+  <title id="title">DFAR — learn to acquire the evidence</title>
+  <desc id="desc">Demonstration-free agentic reinforcement learning for visually-rich document question answering. Search, crop, OCR, answer.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#12253f"/><stop offset="1" stop-color="#183c4d"/></linearGradient>
+    <linearGradient id="line"><stop stop-color="#64d8c5"/><stop offset="1" stop-color="#a3b9ff"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#fff" stroke-opacity=".035"/></pattern>
+  </defs>
+  <rect width="1440" height="370" rx="24" fill="url(#bg)"/>
+  <rect width="1440" height="370" rx="24" fill="url(#grid)"/>
+  <path d="M960 0L780 370" stroke="#93e4d0" stroke-opacity=".09" stroke-width="180"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="58" y="55" fill="#8bdcca" font-size="14" font-weight="700" letter-spacing="3">DOCUMENT INTELLIGENCE · AGENTIC REINFORCEMENT LEARNING</text>
+    <text x="51" y="163" fill="#fff" font-size="105" font-weight="800" letter-spacing="-5">DFAR</text>
+    <text x="58" y="211" fill="#f3f7fc" font-size="27" font-weight="600">Learn to acquire the evidence.</text>
+    <text x="58" y="250" fill="#b5c8db" font-size="19">Demonstration-free tool learning for visually-rich document QA.</text>
+    <g font-size="13" font-weight="600" fill="#c6dae7">
+      <rect x="58" y="287" width="170" height="32" rx="16" fill="#fff" fill-opacity=".07" stroke="#fff" stroke-opacity=".12"/>
+      <text x="143" y="308" text-anchor="middle">No expert trajectories</text>
+      <rect x="239" y="287" width="160" height="32" rx="16" fill="#fff" fill-opacity=".07" stroke="#fff" stroke-opacity=".12"/>
+      <text x="319" y="308" text-anchor="middle">Evidence-gated tools</text>
+      <rect x="410" y="287" width="156" height="32" rx="16" fill="#fff" fill-opacity=".07" stroke="#fff" stroke-opacity=".12"/>
+      <text x="488" y="308" text-anchor="middle">Curriculum rewards</text>
+    </g>
+    <g transform="translate(940 58)">
+      <rect x="13" y="5" width="347" height="250" rx="18" fill="#091a2c" fill-opacity=".35" stroke="#a0c5d6" stroke-opacity=".22"/>
+      <text x="40" y="40" font-size="12" letter-spacing="2" fill="#9bb5c9">THE EVIDENCE PATH</text>
+      <path d="M52 74V208" stroke="url(#line)" stroke-width="2"/>
+      <g fill="#182e42" stroke="#75d3c4" stroke-width="2"><circle cx="52" cy="77" r="8"/><circle cx="52" cy="121" r="8"/><circle cx="52" cy="165" r="8"/><circle cx="52" cy="209" r="8"/></g>
+      <g font-size="18" fill="#f2f8ff" font-weight="700"><text x="77" y="83">Search</text><text x="77" y="127">Crop</text><text x="77" y="171">OCR</text><text x="77" y="215" fill="#8de2c7">Answer</text></g>
+      <g font-size="13" fill="#9db8cc"><text x="171" y="83">Find the relevant page</text><text x="171" y="127">Inspect a local region</text><text x="171" y="171">Read the exact content</text><text x="171" y="215">Respond with evidence</text></g>
+    </g>
+  </g>
+</svg>
