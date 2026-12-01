@@ -2,7 +2,6 @@
 
 <div align="center">
 
-**Code and Data Supplement**
 
 </div>
 
