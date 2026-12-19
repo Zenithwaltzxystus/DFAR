@@ -1,114 +1,96 @@
-# DFAR: Demonstration-Free Agentic Reinforcement Learning with Curriculum Reward for Visually-Rich Document Question Answering
+<h1 align="center">DFAR</h1>
+<h3 align="center">Demonstration-Free Agentic Reinforcement Learning with Curriculum Reward<br>for Visually-Rich Document Question Answering</h3>
 
-<div align="center">
+<p align="center">
+  <a href="#citation"><img src="https://img.shields.io/badge/AAAI-2027-334155" alt="AAAI 2027"></a>
+  <a href="https://huggingface.co/Qwen/Qwen3-VL-8B-Thinking"><img src="https://img.shields.io/badge/Qwen3--VL-8B-7357C8" alt="Qwen3-VL 8B"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.10-3776AB" alt="Python 3.10"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2E8555" alt="MIT License"></a>
+</p>
 
-
-</div>
-
-DFAR is a demonstration-free reinforcement-learning framework for visually rich document question answering. It trains a vision-language model to coordinate page retrieval, local visual inspection, OCR, and answer generation without expert action trajectories or action-level supervised fine-tuning.
-
-The framework combines:
-
-- an evidence-gated multi-turn document agent with `search`, `crop`, `ocr`, and `answer` actions;
-- decomposed trajectory rewards for format validity, retrieval quality, evidence use, interaction efficiency, and answer correctness;
-- a dependency-aware curriculum that smoothly changes reward weights during GRPO training; and
-- a page-level Jina Embeddings v4 retriever for long and visually dense documents.
-
-DFAR is evaluated on [SlideVQA](https://huggingface.co/datasets/NTT-hil-insight/SlideVQA), [ViDoSeek](https://huggingface.co/datasets/autumncc/ViDoSeek), and [MMLongBench-Doc](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc).
-
-> The paper, trained checkpoints, and complete processed annotations will be released separately. Raw benchmark documents are governed by their original licenses and are not redistributed in this repository.
-
-## Contents
-
-- [Overview](#overview)
-- [Repository Structure](#repository-structure)
-- [Installation](#installation)
-- [Model Preparation](#model-preparation)
-- [Dataset Preparation](#dataset-preparation)
-- [Retriever Index and Search Service](#retriever-index-and-search-service)
-- [Training](#training)
-- [Evaluation](#evaluation)
-- [Ablation Studies](#ablation-studies)
-- [Outputs and Metrics](#outputs-and-metrics)
-- [Tests](#tests)
-- [Reproduction Notes](#reproduction-notes)
-- [Troubleshooting](#troubleshooting)
-- [License](#license)
-- [Acknowledgements](#acknowledgements)
-- [Citation](#citation)
+<p align="center">
+  <a href="#overview">Overview</a> · <a href="#example">Example</a> ·
+  <a href="#results">Results</a> · <a href="#quick-start">Quick Start</a> ·
+  <a href="#reproduction">Reproduction</a> ·
+  <a href="#citation">Citation</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
 ## Overview
 
-[![DFAR framework](assets/framework.png)](assets/framework.pdf)
+**DFAR** trains a vision-language model to answer questions about visually rich documents without expert demonstrations. Given a question and a handful of pages, the model learns when to search the document, crop a figure, read text with OCR, or answer.
 
-DFAR follows a retrieve-perceive-answer interaction loop. The first observation contains a bounded set of retrieved page images. The policy can then inspect available evidence directly, crop a region, call OCR for exact text, issue a refined page search, or terminate with an answer.
+[![DFAR framework showing a document agent, tool interactions, sampled trajectories and the reward curriculum](assets/framework.png)](assets/framework.pdf)
 
-The policy emits exactly one JSON object at every step:
+**How DFAR learns.** GRPO compares multiple attempts at the same question. The reward accounts for valid actions, relevant pages, useful local evidence, interaction cost, and answer quality. [View the full framework (PDF)](assets/framework.pdf).
 
-```json
-{
-  "think": "A brief high-level plan.",
-  "action": "search",
-  "arguments": {"query": "A specific retrieval query"},
-  "answer": null
-}
+### Highlights
+
+- **Evidence-gated actions.** The model can crop or read only images it has already seen. A new search stays within the source document.
+- **Curriculum reward.** Two smooth transitions raise the answer weight from 0.50 to 0.70 as training progresses. Early updates give more weight to executable actions and evidence acquisition.
+- **Transfer across documents.** Training uses about 6,900 filtered SlideVQA examples. ViDoSeek and MMLongBench-Doc are held out for evaluation.
+
+## Example
+
+**Which reason has the lower percentage?** The answer depends on two small labels in a chart. DFAR retrieves the page, crops the relevant rows, and uses OCR to compare “Are too complex, complicated” (**32%**) with “Take too long to get results” (**29%**).
+
+[![Example from the paper showing the retrieved page, the cropped chart, the two OCR readings and the answer](assets/example.png)](assets/example.pdf)
+
+**Answer** · Take too long to get results (29%). [Open the example (PDF)](assets/example.pdf) · [Compare evidence acquisition strategies (PDF)](assets/intro.pdf)
+
+## Results
+
+Selected results from the AAAI 2027 paper. Each benchmark column reports semantic QA accuracy (%). **Overall** is the reported score from the merged evaluation run.
+
+| Method | ViDoSeek | SlideVQA | MMLongBench-Doc | Overall |
+| :--- | ---: | ---: | ---: | ---: |
+| Qwen3-VL-8B | 51.13 | 44.89 | 27.22 | 46.08 |
+| MMSearch-R1 | 67.51 | 62.31 | 29.92 | 58.25 |
+| Pixel-Reasoner | 67.34 | 65.10 | 27.63 | 59.08 |
+| AgenticOCR | 67.89 | 63.61 | 30.32 | 60.63 |
+| **DFAR** | **71.45** | **65.89** | **32.17** | **62.80** |
+
+DFAR improves overall accuracy by **16.72 points** over Qwen3-VL-8B and **2.17 points** over AgenticOCR. The benefit of local tools depends on training. Adding crop and OCR to a search-only policy improves accuracy by **0.58 points** with fixed rewards and **4.59 points** with the curriculum.
+
+The public evaluator exports predictions and normalized exact match. The paper uses a separate semantic scoring step for the table above.
+
+## Quick Start
+
+```bash
+git clone https://github.com/Zenithwaltzxystus/DFAR.git
+cd DFAR
 ```
-Valid actions are:
 
-| Action | Arguments | Purpose |
-|---|---|---|
-| `search` | `{"query": "..."}` | Retrieve additional pages from the current document. |
-| `crop` | `{"image_id": "...", "region": [x1, y1, x2, y2]}` | Inspect a normalized image region. |
-| `ocr` | `{"image_id": "...", "region": [x1, y1, x2, y2]}` | Extract exact text from a normalized image region. |
-| `answer` | `{}` | Return the final answer and terminate. |
+The repository includes the training and evaluation code and SlideVQA evaluation annotations. Obtain model weights, document pages, and training data separately. See [Reproduction](#reproduction) for setup and launch instructions.
 
-Local actions are evidence gated: `crop` and `ocr` may only reference images that have already appeared in the agent context. This prevents unsupported tool calls and keeps trajectories grounded in observed document evidence.
+| Task | Entry points |
+| :--- | :--- |
+| Prepare data | [Filter training examples](scripts/filter_slidevqa_training.py) · [Convert to Parquet](scripts/hf_dataset_convert.py) |
+| Retrieve pages | [Build the index](search_engine/ingestion_jina.py) · [Start the search service](search_engine/search_slidevqa_api.py) |
+| Train DFAR | [GRPO launcher](examples/train_grpo_qwen3_vl_8b.sh) · [Reward curriculum](verl/verl/workers/reward_manager/rm.py) |
+| Evaluate a policy | [Evaluation script](eval/eval_agent_full.py) · [Agent and tools](dfar_agent/generation.py) |
 
-The main implementation is split across:
-
-- `dfar_agent/generation.py`: multi-turn generation, action parsing, tool execution, observation construction, and termination;
-- `verl/verl/workers/reward_manager/rm.py`: decomposed rewards and curriculum scheduling;
-- `verl/verl/trainer/main_ppo_dfar.py`: DFAR-specific GRPO training entry point;
-- `search_engine/`: page embedding, indexing, and file-limited retrieval; and
-- `eval/eval_agent_full.py`: multi-turn prediction export, exact-match diagnostics, and retrieval/tool statistics.
-
-The paper figures used to describe the method are available as PDF assets:
-
-- [Framework](assets/framework.pdf)
-- [Motivating example](assets/example.pdf)
-- [Introduction figure](assets/intro.pdf)
-
-## Repository Structure
+## Repository Layout
 
 ```text
-DFAR/
-|-- assets/                         # Paper figures
-|-- data/                           # Unified JSON and converted Parquet files
-|-- dfar_agent/
-|   |-- generation.py              # Multi-turn DFAR rollout manager
-|   `-- tensor_helper.py            # Tensor and padding utilities
-|-- eval/
-|   `-- eval_agent_full.py          # End-to-end agent evaluation
-|-- examples/
-|   |-- train_grpo_qwen3_vl_8b.sh  # GRPO training launcher
-|   `-- eval_agent.sh               # Evaluation launcher
-|-- scripts/
-|   |-- hf_dataset_convert.py       # Unified JSON to Parquet conversion
-|   `-- top5imgs.py                 # Initial top-K page retrieval
-|-- search_engine/
-|   |-- ingestion_jina.py           # Jina page-embedding ingestion
-|   |-- search_slidevqa.py          # File-limited search implementation
-|   `-- search_slidevqa_api.py       # FastAPI retrieval service
-|-- tests/                          # Multimodal integration tests
-|-- verl/                           # Customized verl training framework
-|-- requirements.txt
-|-- LICENSE
-`-- README.md
+assets/          Paper figures and PNG previews
+data/            SlideVQA evaluation records
+dfar_agent/      Multi-turn rollout, action parsing and tool execution
+eval/            Prediction export and evaluation diagnostics
+examples/        Training and evaluation launchers
+scripts/         Data filtering, retrieval and conversion
+search_engine/   Page indexing and document-scoped search
+tests/           Multimodal integration tests
+verl/            Customized reinforcement learning backend
 ```
 
-## Installation
+## Reproduction
 
-### Requirements
+<details>
+<summary><strong>Environment and model weights</strong></summary>
+
+### Installation
+
+#### Requirements
 
 The reported experiments use:
 
@@ -121,7 +103,7 @@ The reported experiments use:
 
 The repository contains a frozen `requirements.txt` from the experiment environment. CUDA, PyTorch, FlashAttention, vLLM, and Apex compatibility is hardware dependent, so a clean CUDA environment is recommended.
 
-### Create the Environment
+#### Create the Environment
 
 Run all commands from the repository root unless noted otherwise.
 
@@ -130,17 +112,12 @@ conda create -n dfar python=3.10 -y
 conda activate dfar
 
 python -m pip install --upgrade pip setuptools wheel
-pip install -r requirements.txt
-pip install -e ./verl
-```
-
-If the full frozen environment cannot be installed directly, install the customized verl package with its vLLM dependencies first, then install the remaining packages required by the retriever and evaluation code:
-
-```bash
 pip install -e "./verl[vllm]"
 pip install datasets transformers accelerate fastapi uvicorn \
   llama-index pillow numpy pandas pyarrow pytest
 ```
+
+Use [requirements.txt](requirements.txt) as a version reference for the remaining dependencies. Choose CUDA-compatible builds of PyTorch and vLLM and keep the bundled version of verl.
 
 Install `flash-attn` only after PyTorch and the CUDA toolchain are correctly configured:
 
@@ -154,7 +131,7 @@ Verify the basic imports:
 python -c "import torch, ray, transformers, vllm; print(torch.cuda.is_available())"
 ```
 
-## Model Preparation
+### Model Preparation
 
 Place the required models under `models/` or update the paths in the launchers.
 
@@ -188,19 +165,24 @@ huggingface-cli download jinaai/jina-embeddings-v4 \
 
 Jina Embeddings v4 requires `trust_remote_code=True`, which is already enabled in the preprocessing and ingestion scripts.
 
-## Dataset Preparation
+</details>
 
-### Download the Benchmarks
+<details>
+<summary><strong>Datasets and document preparation</strong></summary>
+
+### Dataset Preparation
+
+#### Download the Benchmarks
 
 Download each benchmark from its official source and comply with its license:
 
-- SlideVQA: NTT Software Evaluation License, for non-commercial academic research and evaluation;
-- ViDoSeek: Apache License 2.0; and
-- MMLongBench-Doc: Apache License 2.0.
+- [SlideVQA](https://huggingface.co/datasets/NTT-hil-insight/SlideVQA) — NTT Software Evaluation License, for non-commercial academic research and evaluation;
+- [ViDoSeek](https://huggingface.co/datasets/autumncc/ViDoSeek) — Apache License 2.0; and
+- [MMLongBench-Doc](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc) — Apache License 2.0.
 
 DFAR trains only on the SlideVQA training split. For each source sample, twelve stochastic candidates are generated and samples for which all candidates are correct are removed. The resulting filtered training file contains approximately 6.9K samples. ViDoSeek and MMLongBench-Doc are used only as unseen evaluation benchmarks.
 
-### Unified JSON Format
+#### Unified JSON Format
 
 Convert every benchmark to a JSON object with an `examples` list. Each example must contain:
 
@@ -243,9 +225,9 @@ DOCUMENT_2.jpg
 
 The document stem must match `meta_info.file_name` after removing the `.pdf` extension.
 
-### Compute Initial Top-K Pages
+#### Compute Initial Top-K Pages (optional)
 
-`scripts/top5imgs.py` encodes questions and page images with Jina Embeddings v4, ranks pages by cosine similarity, and stores the selected page names in `top5_images`.
+`scripts/top5imgs.py` encodes questions and page images with Jina Embeddings v4, ranks pages by cosine similarity, and stores the selected page names in `top5_images`. This step edits the input JSON in place. Work on a copy.
 
 Process all three datasets:
 
@@ -272,7 +254,7 @@ python scripts/top5imgs.py \
   --top_k 5
 ```
 
-### Convert JSON to Parquet
+#### Convert JSON to Parquet
 
 Copy or link the unified evaluation JSON files into `data/`. Keep the SlideVQA training split under a distinct filename so it cannot be confused with the 2,020-query evaluation set:
 
@@ -330,11 +312,16 @@ data/mmlongdoc.parquet
 
 Each Parquet row contains the prompt, reward-model ground truth, document metadata, reference pages, reasoning type, and evidence-content type used by training or evaluation.
 
-## Retriever Index and Search Service
+</details>
+
+<details>
+<summary><strong>Page index, retrieval and OCR</strong></summary>
+
+### Retriever Index and Search Service
 
 DFAR uses a file-limited search service: each query searches only pages belonging to its associated document.
 
-### Prepare the Corpus
+#### Prepare the Corpus
 
 Create a corpus directory for each benchmark:
 
@@ -350,7 +337,7 @@ search_engine/
 
 Copy or link the corresponding page images into each `img/` directory.
 
-### Build Jina Page Embeddings
+#### Build Jina Page Embeddings
 
 Set the following values near the bottom of `search_engine/ingestion_jina.py`:
 
@@ -375,7 +362,7 @@ search_engine/corpus_slidevqa/jina_ingestion/
 
 Repeat the command after changing `dataset_dir` for ViDoSeek and MMLongBench-Doc.
 
-### Start the Search API
+#### Start the Search API
 
 Set the corpus, model, device, and port in `search_engine/search_slidevqa_api.py`:
 
@@ -384,7 +371,7 @@ dataset_dir = "./search_engine/corpus_slidevqa"
 model_path = "./models/jina-embeddings-v4"
 ```
 
-The training launcher currently expects port `8005`, while the evaluation launcher defaults to port `8001`. Either launch separate services or make `search_url`/`SEARCH_URL` consistent.
+The training launcher uses port `8005` and the evaluation launcher defaults to `8001`. Point both to the running service. When changing corpora, update the image path in the search API as well as the index directory.
 
 ```bash
 python search_engine/search_slidevqa_api.py
@@ -396,9 +383,16 @@ Verify the service:
 curl http://127.0.0.1:8005/health
 ```
 
-## Training
+For OCR actions, configure a PaddleOCR layout parsing service at `http://127.0.0.1:8080/layout-parsing` or change the endpoint in [GenerationConfig](dfar_agent/generation.py).
 
-### Configure Repository-Relative Paths
+</details>
+
+<details>
+<summary><strong>Training and paper configuration</strong></summary>
+
+### Training
+
+#### Configure Repository-Relative Paths
 
 The launchers were preserved from the experiment environment and contain several `DFAR/...` path prefixes. Because the launcher changes its working directory to the repository root, update these paths before running a fresh clone:
 
@@ -413,12 +407,12 @@ In `examples/train_grpo_qwen3_vl_8b.sh`, verify at least:
 model_path=models/Qwen3-VL-8B-Thinking
 LOCAL_RM_PATH=models/Skywork-Reward-V2-Llama-3.2-3B
 TOOLS_EMBED_MODEL_PATH=models/jina-embeddings-v4
-search_url=http://0.0.0.0:8005/search_limited
+search_url=http://127.0.0.1:8005/search_limited
 ```
 
 The launcher automatically adds both the repository and `verl/` to `PYTHONPATH`.
 
-### Paper Configuration
+#### Paper Configuration
 
 The paper configuration uses:
 
@@ -454,9 +448,9 @@ W_1='[0.60,0.10,0.20,0.10]'
 W_2='[0.70,0.10,0.15,0.05]'
 ```
 
-### Launch Training
+#### Launch Training
 
-Start the retrieval service first, then run:
+Before launching, disable the debugger wait in [the trainer](verl/verl/trainer/main_ppo_dfar.py) for unattended runs. With static batching, set `ppo_mini_batch_size` no higher than `train_batch_size`. Choose a separate experiment name for each run to avoid resuming another configuration. Start the retrieval service, then run the launcher.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
@@ -475,7 +469,7 @@ TOOLS_BUDGET=12 \
 TOOLS_EMBED_ENABLED=true \
 OPTIMIZER_OFFLOAD=True \
 GPU_MEMORY_UTILIZATION=0.45 \
-bash examples/train_grpo_qwen3_vl_8b.sh trainer.total_epochs=2
+bash examples/train_grpo_qwen3_vl_8b.sh
 ```
 
 The launcher defaults to the two-epoch paper configuration.
@@ -488,9 +482,14 @@ checkpoints/dfar/<experiment_name>/global_step_*/
 
 The launcher detects the latest checkpoint in the experiment directory and resumes automatically. Set `GLOBAL_STEP` to request a specific step when the directory exists.
 
-## Evaluation
+</details>
 
-### Configure Paths
+<details>
+<summary><strong>Evaluation and checkpoints</strong></summary>
+
+### Evaluation
+
+#### Configure Paths
 
 Update the same `DFAR/...` prefixes in `examples/eval_agent.sh`. If fewer than eight GPUs are used, also remove or edit the second unconditional line:
 
@@ -500,7 +499,7 @@ export CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 
 This line otherwise overrides the earlier configurable GPU setting.
 
-### Evaluate a Trained Checkpoint
+#### Evaluate a Trained Checkpoint
 
 The evaluator automatically attempts to merge a sharded verl checkpoint into Hugging Face format when `CHECKPOINT_DIR` is specified.
 
@@ -510,10 +509,10 @@ Example for ViDoSeek:
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 MODEL_PATH=models/Qwen3-VL-8B-Thinking \
 BASE_MODEL_PATH=models/Qwen3-VL-8B-Thinking \
-CHECKPOINT_DIR=checkpoints/dfar/<experiment_name> \
+CHECKPOINT_DIR=checkpoints/dfar/your_experiment \
 EVAL_DATA=data/vidoseek.parquet \
 OUTPUT_DIR=outputs/vidoseek \
-SEARCH_URL=http://0.0.0.0:8001/search_limited \
+SEARCH_URL=http://127.0.0.1:8005/search_limited \
 MAX_TURNS=12 \
 FIRST_TURN_TOP_K=5 \
 BATCH_SIZE=16 \
@@ -543,7 +542,7 @@ For a small diagnostic run:
 MAX_SAMPLES=32 OUTPUT_DIR=outputs/debug bash examples/eval_agent.sh
 ```
 
-### Evaluate the Base Model
+#### Evaluate the Base Model
 
 Leave `CHECKPOINT_DIR` empty:
 
@@ -554,7 +553,7 @@ OUTPUT_DIR=outputs/vidoseek_base \
 bash examples/eval_agent.sh
 ```
 
-### API-Based Generation
+#### API-Based Generation
 
 `eval/eval_agent_full.py` also supports an OpenAI-compatible generation endpoint through:
 
@@ -562,22 +561,27 @@ bash examples/eval_agent.sh
 USE_API=true \
 API_BASE_URL=http://127.0.0.1:8000/v1 \
 API_KEY=EMPTY \
-API_MODEL=<served-model-name> \
+API_MODEL=your_served_model \
 bash examples/eval_agent.sh
 ```
 
-## Ablation Studies
+</details>
+
+<details>
+<summary><strong>Ablation studies</strong></summary>
+
+### Ablation Studies
 
 All ablations should retain the backbone, data split, optimizer, rollout sampling, and hardware configuration of the full model unless explicitly stated otherwise.
 
-### Fixed Reward / Without Curriculum
+#### Fixed Reward / Without Curriculum
 
 ```bash
 CURRICULUM_ENABLED=false \
-bash examples/train_grpo_qwen3_vl_8b.sh trainer.total_epochs=2
+bash examples/train_grpo_qwen3_vl_8b.sh
 ```
 
-### Without the Efficiency Term
+#### Without the Efficiency Term
 
 Setting all action costs to zero makes the efficiency multiplier equal to one:
 
@@ -585,23 +589,21 @@ Setting all action costs to zero makes the efficiency multiplier equal to one:
 TOOLS_W_S=0 \
 TOOLS_W_C=0 \
 TOOLS_W_O=0 \
-bash examples/train_grpo_qwen3_vl_8b.sh trainer.total_epochs=2
+bash examples/train_grpo_qwen3_vl_8b.sh
 ```
 
-### Without the Evidence-Use Relevance Term
+#### Without the Evidence-Use Relevance Term
 
-The current reward manager computes evidence relevance and interaction efficiency jointly. This ablation is therefore a one-line code change rather than a launcher flag.
+In [the reward manager](verl/verl/workers/reward_manager/rm.py), `tools_score` multiplies relevance by efficiency. Setting `rel = 1.0` preserves the efficiency multiplier alone. Setting `rel = 0.0` removes the entire product.
 
-In `verl/verl/workers/reward_manager/rm.py`, set `rel = 0.0` immediately before `tools_score` is computed in `RMManager._compute_tools_score`. Keep the efficiency multiplier unchanged.
-
-### Initial Retrieval Scale
+#### Initial Retrieval Scale
 
 Train separate runs with different first-turn evidence-pool sizes:
 
 ```bash
 for K in 1 3 5 7; do
   FIRST_TURN_TOP_K=$K \
-  bash examples/train_grpo_qwen3_vl_8b.sh trainer.total_epochs=2
+  bash examples/train_grpo_qwen3_vl_8b.sh
 done
 ```
 
@@ -615,7 +617,12 @@ bash examples/eval_agent.sh
 
 Later search actions still return top-1 evidence, so this experiment isolates the size of the initial evidence pool.
 
-## Outputs and Metrics
+</details>
+
+<details>
+<summary><strong>Outputs, tests and troubleshooting</strong></summary>
+
+### Outputs and Metrics
 
 Each evaluation directory contains:
 
@@ -643,9 +650,9 @@ outputs/<run>/
 - golden-page retrieval hit rate; and
 - aggregate search, crop, OCR, invalid-action, and tool-use statistics.
 
-Skywork Reward V2 is not loaded by the evaluation script and is not used to compute reported metrics. The script exports predictions and normalized exact match as a transparent diagnostic; it does not reproduce the paper's semantic-judge QA accuracy by itself. Apply the same benchmark evaluation protocol to `results.json`, then compute Overall with dataset-size weighting, to reproduce the reported scores.
+Skywork Reward V2 scores answers during training. The evaluation script reports normalized exact match as a diagnostic. The [results table](#results) uses a separate semantic scoring step on exported predictions.
 
-## Tests
+### Tests
 
 Run the lightweight JSON action-parser tests:
 
@@ -662,7 +669,7 @@ PYTHONPATH="$PWD/verl:$PWD" pytest -q tests dfar_agent/tests
 
 Some integration tests instantiate or mock customized verl components and therefore require the repository root and `verl/` on `PYTHONPATH`.
 
-## Reproduction Notes
+### Reproduction Notes
 
 Please check the following before launching a full experiment:
 
@@ -675,16 +682,16 @@ Please check the following before launching a full experiment:
 7. **Dataset isolation.** Use only SlideVQA training data for policy optimization; do not train on ViDoSeek or MMLongBench-Doc when reproducing cross-benchmark transfer.
 8. **Raw data licenses.** Do not redistribute third-party raw documents unless their licenses explicitly permit it.
 
-## Troubleshooting
+### Troubleshooting
 
-### `ModuleNotFoundError: No module named 'verl'`
+#### `ModuleNotFoundError: No module named 'verl'`
 
 ```bash
 export PYTHONPATH="$PWD/verl:$PWD:$PYTHONPATH"
 pip install -e ./verl
 ```
 
-### The Retriever Returns No Pages
+#### The Retriever Returns No Pages
 
 Check that:
 
@@ -693,7 +700,7 @@ Check that:
 - the correct corpus directory is loaded by the API; and
 - the corresponding `.node` files exist in `jina_ingestion/`.
 
-### CUDA Out of Memory
+#### CUDA Out of Memory
 
 Reduce one or more of:
 
@@ -716,11 +723,11 @@ LOCAL_RM_DEVICE=cpu
 TOOLS_EMBED_DEVICE=cpu
 ```
 
-### Evaluation Cannot Find a Checkpoint
+#### Evaluation Cannot Find a Checkpoint
 
 `CHECKPOINT_DIR` should point to the experiment directory containing `global_step_*` subdirectories. The evaluation launcher selects the latest step unless `CHECKPOINT_STEP` is specified.
 
-### Jina Model Loading Fails
+#### Jina Model Loading Fails
 
 Confirm that:
 
@@ -729,24 +736,22 @@ Confirm that:
 - the installed Transformers version is compatible with the model code; and
 - the selected CUDA device exists.
 
-## License
-
-The DFAR-specific code is released under the [MIT License](LICENSE). The vendored `verl/` framework retains its original Apache License 2.0 notices and license terms. Third-party models and datasets remain subject to their own licenses.
-
-## Acknowledgements
-
-This repository builds on several open-source projects and models, including:
-
-- [verl](https://github.com/volcengine/verl) for distributed reinforcement learning;
-- [vLLM](https://github.com/vllm-project/vllm) for rollout and inference;
-- [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL) for the vision-language backbone;
-- [Jina Embeddings v4](https://huggingface.co/jinaai/jina-embeddings-v4) for multimodal page retrieval; and
-- [Skywork Reward V2](https://huggingface.co/Skywork/Skywork-Reward-V2-Llama-3.2-3B) for semantic answer scoring.
-
-We thank the authors and maintainers of these resources for making their work available to the research community.
+</details>
 
 ## Citation
 
-The final paper citation will be added after publication. For the anonymous code supplement, please refer to the submission as:
+```bibtex
+@inproceedings{zhao2027dfar,
+  title     = {{DFAR}: Demonstration-Free Agentic Reinforcement Learning with Curriculum Reward for Visually-Rich Document Question Answering},
+  author    = {Wenxuan Zhao and Xin Wei and Zhiyu Lin and Rongkang Wang and Hongbo Sun and
+               Han Fang and Jinglin Xu and Ye Yuan and Zhongjiang He and Hao Sun},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
+  year      = {2027}
+}
+```
 
-...
+## Acknowledgements and License
+
+DFAR builds on [verl](https://github.com/verl-project/verl), [vLLM](https://github.com/vllm-project/vllm), [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL), [Jina Embeddings v4](https://huggingface.co/jinaai/jina-embeddings-v4), [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), and [Skywork Reward V2](https://huggingface.co/Skywork/Skywork-Reward-V2-Llama-3.2-3B).
+
+DFAR code is released under the [MIT License](LICENSE). The included verl framework retains its [Apache 2.0 license](verl/LICENSE). Model weights and datasets remain subject to their respective licenses.
