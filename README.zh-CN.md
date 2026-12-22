@@ -3,8 +3,7 @@
 
 <p align="center">
   <a href="#引用"><img src="https://img.shields.io/badge/AAAI-2027-334155" alt="AAAI 2027"></a>
-  <a href="https://huggingface.co/Qwen/Qwen3-VL-8B-Thinking"><img src="https://img.shields.io/badge/Qwen3--VL-8B-7357C8" alt="Qwen3-VL 8B"></a>
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.10-3776AB" alt="Python 3.10"></a>
+  <a href="https://arxiv.org/abs/2612.31885"><img src="https://img.shields.io/badge/arXiv-2612.31885-b31b1b?logo=arxiv&amp;logoColor=white" alt="arXiv: 2612.31885"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2E8555" alt="MIT License"></a>
 </p>
 
